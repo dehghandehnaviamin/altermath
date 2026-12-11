@@ -1,0 +1,19 @@
+[database]
+dialect = "postgresql"
+
+[rules]
+disallow_drop_table = true
+disallow_truncate = true
+require_concurrent_index = false
+require_if_exists = true
+
+[output]
+format = "terminal"
+color = true
+
+[ci]
+fail_on = "high"
+max_risk_score = 70
+
+[theme]
+name = "dark"

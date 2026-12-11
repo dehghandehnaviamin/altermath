@@ -1,0 +1,13 @@
+[package]
+name = "mg-html"
+description = "Premium HTML report generation for migration_guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mg-core = { workspace = true }
+mg-theme = { workspace = true }

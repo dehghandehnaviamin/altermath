@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/migration_guard",
+    "crates/mg-core",
+    "crates/mg-parser",
+    "crates/mg-schema",
+    "crates/mg-risk",
+    "crates/mg-analysis",
+    "crates/mg-advisor",
+    "crates/mg-engine",
+    "crates/mg-report",
+    "crates/mg-html",
+    "crates/mg-theme",
+    "crates/mg-terminal",
+]
+default-members = ["crates/migration_guard"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["migration_guard contributors"]
+repository = "https://github.com/migration-guard/migration_guard"
+rust-version = "1.75"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env", "cargo"] }
+sqlparser = "0.53"
+toml = "0.8"
+regex = "1"
+walkdir = "2"
+glob = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ratatui = "0.29"
+crossterm = "0.28"
+askama = "0.12"
+indexmap = { version = "2", features = ["serde"] }
+once_cell = "1"
+
+mg-core = { path = "crates/mg-core" }
+mg-parser = { path = "crates/mg-parser" }
+mg-schema = { path = "crates/mg-schema" }
+mg-risk = { path = "crates/mg-risk" }
+mg-analysis = { path = "crates/mg-analysis" }
+mg-advisor = { path = "crates/mg-advisor" }
+mg-engine = { path = "crates/mg-engine" }
+mg-report = { path = "crates/mg-report" }
+mg-html = { path = "crates/mg-html" }
+mg-theme = { path = "crates/mg-theme" }
+mg-terminal = { path = "crates/mg-terminal" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

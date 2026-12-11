@@ -1,0 +1,16 @@
+[package]
+name = "mg-schema"
+description = "Schema graph and diff for migration_guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mg-core = { workspace = true }
+mg-parser = { workspace = true }
+serde = { workspace = true }
+indexmap = { workspace = true }
+sqlparser = { workspace = true }

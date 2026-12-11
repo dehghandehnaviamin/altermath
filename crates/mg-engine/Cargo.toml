@@ -1,0 +1,21 @@
+[package]
+name = "mg-engine"
+description = "Analysis pipeline orchestration for migration_guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mg-core = { workspace = true }
+mg-parser = { workspace = true }
+mg-schema = { workspace = true }
+mg-risk = { workspace = true }
+mg-analysis = { workspace = true }
+mg-advisor = { workspace = true }
+
+[dev-dependencies]
+mg-core = { workspace = true }
+mg-parser = { workspace = true }
