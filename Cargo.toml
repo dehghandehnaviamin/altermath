@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/migration_guard"]
 
 [workspace.package]
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 edition = "2021"
 license = "MIT"
 authors = ["migration_guard contributors"]
@@ -39,17 +39,17 @@ crossterm = "0.28"
 indexmap = { version = "2", features = ["serde"] }
 
 # Internal crates. Their APIs may change in any release, hence the exact version.
-mg-core = { version = "=1.0.0-beta.2", path = "crates/mg-core" }
-mg-parser = { version = "=1.0.0-beta.2", path = "crates/mg-parser" }
-mg-schema = { version = "=1.0.0-beta.2", path = "crates/mg-schema" }
-mg-risk = { version = "=1.0.0-beta.2", path = "crates/mg-risk" }
-mg-analysis = { version = "=1.0.0-beta.2", path = "crates/mg-analysis" }
-mg-advisor = { version = "=1.0.0-beta.2", path = "crates/mg-advisor" }
-mg-engine = { version = "=1.0.0-beta.2", path = "crates/mg-engine" }
-mg-report = { version = "=1.0.0-beta.2", path = "crates/mg-report" }
-mg-html = { version = "=1.0.0-beta.2", path = "crates/mg-html" }
-mg-theme = { version = "=1.0.0-beta.2", path = "crates/mg-theme" }
-mg-terminal = { version = "=1.0.0-beta.2", path = "crates/mg-terminal" }
+mg-core = { version = "=1.0.0-beta.3", path = "crates/mg-core" }
+mg-parser = { version = "=1.0.0-beta.3", path = "crates/mg-parser" }
+mg-schema = { version = "=1.0.0-beta.3", path = "crates/mg-schema" }
+mg-risk = { version = "=1.0.0-beta.3", path = "crates/mg-risk" }
+mg-analysis = { version = "=1.0.0-beta.3", path = "crates/mg-analysis" }
+mg-advisor = { version = "=1.0.0-beta.3", path = "crates/mg-advisor" }
+mg-engine = { version = "=1.0.0-beta.3", path = "crates/mg-engine" }
+mg-report = { version = "=1.0.0-beta.3", path = "crates/mg-report" }
+mg-html = { version = "=1.0.0-beta.3", path = "crates/mg-html" }
+mg-theme = { version = "=1.0.0-beta.3", path = "crates/mg-theme" }
+mg-terminal = { version = "=1.0.0-beta.3", path = "crates/mg-terminal" }
 
 [profile.release]
 lto = true
