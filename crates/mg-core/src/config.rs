@@ -5,6 +5,7 @@ use crate::rules::{find_rule, RULES};
 use crate::types::{DatabaseKind, Severity};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -19,6 +20,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     #[serde(default = "default_dialect")]
     pub dialect: String,
@@ -46,6 +48,7 @@ impl DatabaseConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RulesConfig {
     #[serde(default = "default_true")]
     pub disallow_drop_table: bool,
@@ -115,6 +118,7 @@ impl RulesConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputConfig {
     #[serde(default = "default_format")]
     pub format: String,
@@ -139,11 +143,14 @@ impl Default for OutputConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CiConfig {
     #[serde(default = "default_fail_on")]
     pub fail_on: String,
-    #[serde(default)]
-    pub max_risk_score: Option<u32>,
+    /// Lowest acceptable score, where 100 is the safest. Called
+    /// `max_risk_score` before 1.0.
+    #[serde(default, alias = "max_risk_score")]
+    pub min_safety_score: Option<u32>,
 }
 
 fn default_fail_on() -> String {
@@ -154,12 +161,13 @@ impl Default for CiConfig {
     fn default() -> Self {
         Self {
             fail_on: "high".to_string(),
-            max_risk_score: None,
+            min_safety_score: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeConfig {
     #[serde(default = "default_theme")]
     pub name: String,

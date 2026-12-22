@@ -40,6 +40,15 @@ impl Finding {
     pub fn builder() -> FindingBuilder {
         FindingBuilder::default()
     }
+
+    /// Where the statement is, as `file:line`.
+    pub fn location(&self) -> Option<String> {
+        let file = self.file.as_deref()?;
+        Some(match self.line {
+            Some(line) => format!("{file}:{line}"),
+            None => file.to_string(),
+        })
+    }
 }
 
 #[derive(Default)]

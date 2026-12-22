@@ -1,36 +1,32 @@
 use std::path::Path;
 
-pub fn run(config_path: Option<&Path>) -> anyhow::Result<()> {
+/// Checks the installation and returns whether everything is in order.
+pub fn run(config_path: Option<&Path>) -> anyhow::Result<bool> {
     println!("migration_guard doctor\n");
 
     let checks = [
-        check_rust_version(),
+        (
+            "Version",
+            true,
+            format!("migration_guard {}", env!("CARGO_PKG_VERSION")),
+        ),
         check_config(config_path),
         check_parser(),
     ];
 
-    let mut all_ok = true;
-    for (name, ok, detail) in checks {
-        let status = if ok { "✔" } else { "✖" };
+    for (name, ok, detail) in &checks {
+        let status = if *ok { "✔" } else { "✖" };
         println!("  {status} {name}: {detail}");
-        if !ok {
-            all_ok = false;
-        }
     }
 
+    let all_ok = checks.iter().all(|(_, ok, _)| *ok);
     println!();
     if all_ok {
         println!("All checks passed. migration_guard is ready.");
     } else {
         println!("Some checks failed. Review the issues above.");
-        std::process::exit(1);
     }
-
-    Ok(())
-}
-
-fn check_rust_version() -> (&'static str, bool, String) {
-    ("Rust toolchain", true, format!("rustc {}", rustc_version()))
+    Ok(all_ok)
 }
 
 fn check_config(path: Option<&Path>) -> (&'static str, bool, String) {
@@ -54,15 +50,4 @@ fn check_parser() -> (&'static str, bool, String) {
         Ok(_) => ("SQL parser", true, "PostgreSQL dialect OK".into()),
         Err(e) => ("SQL parser", false, e.to_string()),
     }
-}
-
-fn rustc_version() -> String {
-    std::process::Command::new("rustc")
-        .arg("--version")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .unwrap_or_else(|| "unknown".into())
-        .trim()
-        .to_string()
 }

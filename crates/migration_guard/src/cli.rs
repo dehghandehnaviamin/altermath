@@ -23,9 +23,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub dialect: Option<DatabaseKind>,
 
+    /// Configuration file [default: migration_guard.toml, if present]
     #[arg(short, long, global = true)]
     pub config: Option<PathBuf>,
 
+    /// Show locks, impact and safer alternatives in the terminal output
     #[arg(short, long, global = true)]
     pub verbose: bool,
 }
@@ -69,15 +71,16 @@ pub enum Commands {
     Report {
         input: PathBuf,
         #[arg(long, default_value = "html")]
-        format: ReportFormat,
+        format: OutputFormat,
+        /// File to write instead of standard output
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Explain risks in a single migration file
+    /// Explain the risks of a migration file or directory in detail
     Explain { path: PathBuf },
 
-    /// CI mode — exit non-zero on configured risk threshold
+    /// CI mode: exit with 1 when a path is riskier than allowed
     Ci {
         /// SQL files or directories, each checked on its own
         #[arg(required = true)]
@@ -87,16 +90,20 @@ pub enum Commands {
         /// [default: from the configuration file, else high]
         #[arg(long)]
         fail_on: Option<Severity>,
+
+        /// Also write the findings of all paths to a SARIF file
+        #[arg(long)]
+        sarif: Option<PathBuf>,
     },
 
     /// Check installation and configuration
     Doctor,
 
-    /// Quick risk summary for a migration file
+    /// Quick risk summary for a migration file or directory
     Risk { path: PathBuf },
 }
 
-#[derive(Clone, ValueEnum)]
+#[derive(Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
     Terminal,
     Json,
@@ -106,16 +113,9 @@ pub enum OutputFormat {
     Csv,
 }
 
-#[derive(Clone, ValueEnum)]
-pub enum ReportFormat {
-    Html,
-    Json,
-    Markdown,
-    Terminal,
-}
-
 impl Cli {
-    pub fn run(self) -> anyhow::Result<()> {
+    /// Runs the command. `false` means that a check did not pass.
+    pub fn run(self) -> anyhow::Result<bool> {
         // Doctor reports configuration problems itself.
         if matches!(self.command, Commands::Doctor) {
             return doctor::run(self.config.as_deref());
@@ -142,7 +142,14 @@ impl Cli {
                 json,
             } => {
                 let format = resolve_format(format, &config)?;
-                commands::analyze::run(&config, paths, format, tui, html, json)?;
+                commands::analyze::run(
+                    &config,
+                    &paths,
+                    format,
+                    tui,
+                    html.as_deref(),
+                    json.as_deref(),
+                )?;
             }
             Commands::Compare {
                 before,
@@ -157,19 +164,20 @@ impl Cli {
                 format,
                 output,
             } => {
-                commands::report::run(&input, format, output)?;
+                commands::report::run(&config, &input, format, output.as_deref())?;
             }
             Commands::Explain { path } => {
                 commands::explain::run(&config, &path)?;
             }
-            Commands::Ci { paths, fail_on } => {
+            Commands::Ci {
+                paths,
+                fail_on,
+                sarif,
+            } => {
                 if let Some(severity) = fail_on {
                     config.ci.fail_on = severity.as_str().to_lowercase();
                 }
-                let code = commands::ci::run(&config, paths)?;
-                if code != 0 {
-                    std::process::exit(code);
-                }
+                return commands::ci::run(&config, &paths, sarif.as_deref());
             }
             Commands::Doctor => unreachable!("handled before the configuration is loaded"),
             Commands::Risk { path } => {
@@ -177,7 +185,7 @@ impl Cli {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 }
 

@@ -1,30 +1,29 @@
-use mg_html::render_html;
-use mg_report::{render_terminal, to_json, to_markdown};
-use mg_theme::ThemeName;
+use std::path::Path;
 
-use crate::cli::ReportFormat;
+use anyhow::Context;
+use mg_core::Config;
+use mg_report::from_json;
+
+use crate::cli::OutputFormat;
+use crate::commands::{render, write_file};
 
 pub fn run(
-    input: &std::path::Path,
-    format: ReportFormat,
-    output: Option<std::path::PathBuf>,
+    config: &Config,
+    input: &Path,
+    format: OutputFormat,
+    output: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let content = std::fs::read_to_string(input)?;
-    let report: mg_core::AnalysisReport = serde_json::from_str(&content)?;
+    let context = || format!("cannot read {}", input.display());
+    let content = std::fs::read_to_string(input).with_context(context)?;
+    let report = from_json(&content).with_context(context)?;
+    let rendered = render(&report, format, config)?;
 
-    let rendered = match format {
-        ReportFormat::Html => render_html(&report, ThemeName::Dark)?,
-        ReportFormat::Json => to_json(&report)?,
-        ReportFormat::Markdown => to_markdown(&report)?,
-        ReportFormat::Terminal => render_terminal(&report, true),
-    };
-
-    if let Some(path) = output {
-        std::fs::write(&path, &rendered)?;
-        eprintln!("Report written to {}", path.display());
-    } else {
-        print!("{rendered}");
+    match output {
+        Some(path) => {
+            write_file(path, &rendered)?;
+            eprintln!("Report written to {}", path.display());
+        }
+        None => print!("{rendered}"),
     }
-
     Ok(())
 }

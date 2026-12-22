@@ -22,7 +22,7 @@ mg-theme = { workspace = true }
 mg-terminal = { workspace = true }
 mg-advisor = { workspace = true }
 clap = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
+
+[dev-dependencies]
 serde_json = { workspace = true }

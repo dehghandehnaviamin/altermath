@@ -66,7 +66,7 @@ fn ci_rejects_missing_paths_and_empty_directories() {
     assert!(!run(&dir, &["ci"]).status.success());
 
     let output = run(&dir, &["ci", "empty"]);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("no .sql files found"));
 }
 
@@ -131,12 +131,20 @@ fn ci_enforces_the_configured_score() {
     write(
         &dir,
         "migration_guard.toml",
-        "[ci]\nfail_on = \"critical\"\nmax_risk_score = 80\n",
+        "[ci]\nfail_on = \"critical\"\nmin_safety_score = 80\n",
     );
 
     let output = run(&dir, &["ci", "m.sql"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("score 75 is below the required 80"));
+
+    // The name used before 1.0 still works.
+    write(
+        &dir,
+        "migration_guard.toml",
+        "[ci]\nfail_on = \"critical\"\nmax_risk_score = 80\n",
+    );
+    assert_eq!(run(&dir, &["ci", "m.sql"]).status.code(), Some(1));
 }
 
 #[test]
@@ -164,10 +172,11 @@ fn invalid_configuration_is_an_error() {
         ("[ci]\nfail_on = \"banana\"", "unknown severity"),
         ("[rules]\nignore_rules = [\"nope\"]", "unknown rule"),
         ("[output]\nformat = \"docx\"", "unknown output.format"),
+        ("[ci]\nfail_onn = \"high\"", "unknown field"),
     ] {
         write(&dir, "migration_guard.toml", config);
         let output = run(&dir, &["analyze", "m.sql"]);
-        assert!(!output.status.success(), "accepted: {config}");
+        assert_eq!(output.status.code(), Some(2), "accepted: {config}");
         assert!(stderr(&output).contains(message), "{}", stderr(&output));
     }
 }
@@ -193,7 +202,7 @@ fn invalid_command_line_values_are_errors() {
         &["ci", "m.sql", "--fail-on", "banana"],
         &["analyze", "m.sql", "--database", "postgres://localhost/x"],
     ] {
-        assert!(!run(&dir, args).status.success(), "accepted: {args:?}");
+        assert_eq!(run(&dir, args).status.code(), Some(2), "accepted: {args:?}");
     }
 }
 
@@ -310,4 +319,174 @@ fn a_statement_that_cannot_be_parsed_does_not_hide_the_others() {
     );
     assert_eq!(report["findings"][1]["file"], "m.sql");
     assert_eq!(report["findings"][1]["line"], 3);
+}
+
+/// The JSON layout is a public contract. A change here that removes or renames
+/// a key needs a new `SCHEMA_VERSION`.
+#[test]
+fn json_layout_is_stable() {
+    let dir = workdir("json_layout");
+    write(&dir, "m.sql", "DROP TABLE IF EXISTS users;");
+    let report = json(&dir, &["analyze", "m.sql", "--format", "json"]);
+    let keys = |value: &serde_json::Value| -> Vec<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    };
+
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(
+        keys(&report),
+        [
+            "database",
+            "deployment_reasoning",
+            "deployment_recommendation",
+            "findings",
+            "generated_at",
+            "migration_steps",
+            "rollback",
+            "schema_version",
+            "score",
+            "source",
+            "statistics",
+            "version",
+            "zero_downtime",
+        ]
+    );
+    assert_eq!(
+        keys(&report["findings"][0]),
+        [
+            "affected_objects",
+            "category",
+            "confidence",
+            "database",
+            "description",
+            "documentation_url",
+            "estimated_lock",
+            "estimated_runtime",
+            "file",
+            "id",
+            "line",
+            "migration_step",
+            "operational_impact",
+            "probability",
+            "production_impact",
+            "recommendation",
+            "rollback_difficulty",
+            "rule_id",
+            "safer_alternative",
+            "severity",
+            "sql_statement",
+            "technical_explanation",
+            "title",
+        ]
+    );
+    assert_eq!(
+        keys(&report["score"]),
+        [
+            "complexity",
+            "confidence",
+            "deployment",
+            "explanation",
+            "overall",
+            "performance",
+            "risk_level",
+            "rollback",
+        ]
+    );
+    assert_eq!(
+        keys(&report["rollback"]),
+        ["difficulty", "rollback_sql", "warnings"]
+    );
+    assert_eq!(report["findings"][0]["severity"], "CRITICAL");
+    assert_eq!(report["findings"][0]["category"], "DATA_LOSS");
+    assert_eq!(report["deployment_recommendation"], "DO_NOT_DEPLOY");
+    assert_eq!(report["rollback"]["difficulty"], "IMPOSSIBLE");
+}
+
+#[test]
+fn finding_ids_do_not_change_when_lines_move() {
+    let dir = workdir("finding_ids");
+    let id = |sql: &str| {
+        write(&dir, "m.sql", sql);
+        let report = json(&dir, &["analyze", "m.sql", "--format", "json"]);
+        report["findings"][0]["id"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        id("DROP TABLE a;"),
+        id("-- why\n\nSET x = 1;\nDROP TABLE a;")
+    );
+    assert_ne!(id("DROP TABLE a;"), id("DROP TABLE b;"));
+}
+
+#[test]
+fn json_report_can_be_rendered_in_every_format() {
+    let dir = workdir("report");
+    write(&dir, "m.sql", "DROP TABLE users;");
+    let output = run(&dir, &["analyze", "m.sql", "--json", "r.json"]);
+    assert!(output.status.success());
+
+    for format in ["terminal", "json", "markdown", "html", "sarif", "csv"] {
+        let output = run(&dir, &["report", "r.json", "--format", format]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stdout(&output).contains("users"), "{format}");
+        assert!(!stdout(&output).contains('\x1b'), "{format}");
+    }
+
+    write(&dir, "old.json", "{\"version\": \"0.1.0\"}");
+    let output = run(&dir, &["report", "old.json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("unsupported schema_version"));
+}
+
+#[test]
+fn ci_writes_one_sarif_file_for_all_paths() {
+    let dir = workdir("sarif");
+    std::fs::create_dir(dir.join("db")).unwrap();
+    write(&dir, "db/1.sql", "\nDROP TABLE a;");
+    write(&dir, "2.sql", "DROP TABLE b;");
+
+    let output = run(&dir, &["ci", "db", "2.sql", "--sarif", "out.sarif"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).contains("db/1.sql:2") || stdout(&output).contains("db\\1.sql:2"));
+    let content = std::fs::read_to_string(dir.join("out.sarif")).unwrap();
+    let sarif: serde_json::Value = serde_json::from_str(&content).unwrap();
+    let locations: Vec<_> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"] == "drop-table")
+        .map(|r| {
+            let location = &r["locations"][0]["physicalLocation"];
+            (
+                location["artifactLocation"]["uri"].as_str().unwrap(),
+                location["region"]["startLine"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(locations, [("db/1.sql", 2), ("2.sql", 1)]);
+}
+
+#[test]
+fn ci_annotates_lines_on_github() {
+    let dir = workdir("annotations");
+    write(&dir, "m.sql", "DROP TABLE a;");
+    let output = Command::new(env!("CARGO_BIN_EXE_migration_guard"))
+        .args(["ci", "m.sql"])
+        .env("GITHUB_ACTIONS", "true")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(stdout(&output).contains("::error file=m.sql,line=1,title=DROP TABLE a::"));
+}
+
+#[test]
+fn every_rule_is_documented() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/rules.md");
+    let docs = std::fs::read_to_string(path).unwrap();
+    let documented: Vec<&str> = docs
+        .lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .collect();
+    let known: Vec<&str> = mg_core::RULES.iter().map(|rule| rule.id).collect();
+    assert_eq!(documented, known);
 }

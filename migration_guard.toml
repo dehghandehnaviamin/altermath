@@ -13,7 +13,7 @@ color = true
 
 [ci]
 fail_on = "high"
-max_risk_score = 70
+min_safety_score = 70
 
 [theme]
 name = "dark"

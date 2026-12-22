@@ -37,7 +37,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         ),
         Span::raw("    "),
         Span::styled(
-            format!("{decision} {score}"),
+            format!("{decision} · safety score {score}/100"),
             Style::default().fg(decision_color(&app.report.deployment_recommendation)),
         ),
     ])])
@@ -65,35 +65,26 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
-    let items: Vec<ListItem> = app
-        .views
+    let items: Vec<ListItem> = View::ALL
         .iter()
-        .enumerate()
-        .map(|(i, view)| {
-            let name = match view {
-                View::Overview => "Overview",
-                View::Findings => "Findings",
-                View::Breaking => "Breaking",
-                View::Performance => "Performance",
-                View::Locks => "Locks",
-                View::Rollback => "Rollback",
-                View::Recommendations => "Recommendations",
-                View::Summary => "Summary",
-            };
-            let style = if i == app.sidebar_index {
+        .map(|view| {
+            let style = if *view == app.view() {
                 Style::default()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Gray)
             };
-            ListItem::new(Line::from(Span::styled(format!("  {name}"), style)))
+            ListItem::new(Line::from(Span::styled(
+                format!("  {}", view.name()),
+                style,
+            )))
         })
         .collect();
 
     let sidebar = List::new(items).block(
         Block::default()
-            .title(" Navigation ")
+            .title(" Views ")
             .borders(Borders::RIGHT)
             .border_style(Style::default().fg(Color::DarkGray)),
     );
@@ -117,7 +108,7 @@ fn draw_findings_list(frame: &mut Frame, area: Rect, app: &App) {
     let title = if app.search_active {
         format!(" Findings — /{} ", app.search)
     } else {
-        format!(" {} ({}) ", app.view_name(), findings.len())
+        format!(" {} ({}) ", app.view().name(), findings.len())
     };
 
     let list = List::new(items).block(
@@ -144,6 +135,14 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(severity_color(finding.severity)).bold(),
             )),
             Line::from(""),
+            Line::from(vec![
+                Span::styled("Rule: ", Style::default().fg(Color::DarkGray)),
+                Span::raw(&finding.rule_id),
+            ]),
+            Line::from(vec![
+                Span::styled("Location: ", Style::default().fg(Color::DarkGray)),
+                Span::raw(finding.location().unwrap_or_default()),
+            ]),
             Line::from(vec![
                 Span::styled("Severity: ", Style::default().fg(Color::DarkGray)),
                 Span::raw(finding.severity.as_str()),
@@ -187,7 +186,7 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
             )),
         ])
     } else {
-        Text::from("Select a finding to view details.")
+        Text::from("No findings in this view.")
     };
 
     let detail = Paragraph::new(content).wrap(Wrap { trim: true }).block(
@@ -203,7 +202,7 @@ fn draw_status_bar(frame: &mut Frame, area: Rect, app: &App) {
     let hints = if app.search_active {
         "Type to search · Enter confirm · Esc cancel"
     } else {
-        "j/k navigate · Tab panels · / search · q quit · ? help"
+        "j/k navigate · Tab view · / search · q quit"
     };
 
     let bar = Paragraph::new(Line::from(vec![

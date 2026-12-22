@@ -10,6 +10,5 @@ rust-version.workspace = true
 
 [dependencies]
 mg-core = { workspace = true }
-mg-theme = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }

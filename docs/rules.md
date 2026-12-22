@@ -1,0 +1,347 @@
+# Rules
+
+Every finding carries the ID of the rule that produced it. Use the IDs in `ignore_rules` and `severity_overrides`. IDs are stable: they are not renamed or reused within a major version.
+
+Tables created earlier in the same file are empty and unused, so changing them is not reported.
+
+## Statement rules
+
+### drop-table
+
+A table and its data are removed.
+
+**Severity:** Critical, or High when `disallow_drop_table = false`
+
+Also covers MariaDB's `CREATE OR REPLACE TABLE`. Temporary tables are not reported.
+
+### drop-schema
+
+A whole schema or database is removed.
+
+**Severity:** Critical
+
+`DROP SCHEMA`, `DROP DATABASE` and `DROP OWNED`.
+
+### drop-partition
+
+A partition and its data are removed.
+
+**Severity:** Critical
+
+`ALTER TABLE ... DROP PARTITION` and `TRUNCATE PARTITION`.
+
+### drop-column
+
+A column and its data are removed.
+
+**Severity:** Critical
+
+Remove every use of the column from the application first, then drop it in a later release.
+
+### drop-view
+
+A view that queries may depend on is removed.
+
+**Severity:** Medium, High with `CASCADE`
+
+Views and materialized views.
+
+### drop-index
+
+An index is removed.
+
+**Severity:** Medium
+
+On PostgreSQL, `DROP INDEX CONCURRENTLY` avoids blocking the table.
+
+### drop-constraint
+
+A constraint that protects data is removed.
+
+**Severity:** Medium, High for a primary key
+
+Includes MySQL's `DROP FOREIGN KEY` and `DROP CHECK`.
+
+### drop-object
+
+A function, type, sequence or similar object is removed.
+
+**Severity:** Medium, High with `CASCADE`
+
+Types, functions, triggers, sequences, extensions, roles and so on.
+
+### drop-without-if-exists
+
+DROP fails when the object is already gone.
+
+**Severity:** Low
+
+Turned off with `require_if_exists = false`. MySQL's `DROP INDEX` has no such clause and is not reported.
+
+### truncate-table
+
+All rows of a table are removed.
+
+**Severity:** Critical, or High when `disallow_truncate = false`
+
+### delete-without-where
+
+DELETE affects every row of a table.
+
+**Severity:** Critical
+
+A condition that is always true, such as `WHERE 1 = 1`, counts as missing.
+
+### update-without-where
+
+UPDATE affects every row of a table.
+
+**Severity:** High
+
+A condition that is always true, such as `WHERE true`, counts as missing.
+
+### table-rebuild
+
+A table is replaced by a new copy of itself.
+
+**Severity:** Medium
+
+Reported instead of `drop-table` when a table created in the same file takes the name of the dropped one.
+
+### rename-table
+
+A table or other named object is renamed.
+
+**Severity:** High
+
+Includes `SET SCHEMA`, and renames of views, sequences, functions and schemas.
+
+### rename-column
+
+A column is renamed.
+
+**Severity:** High
+
+Includes MySQL's `CHANGE COLUMN` with a new name.
+
+### alter-column-type
+
+A column definition is changed.
+
+**Severity:** High
+
+PostgreSQL's `ALTER COLUMN ... TYPE` and MySQL's `MODIFY` and `CHANGE`. The current type is not known, so changes that are in fact cheap, such as `VARCHAR(50)` to `VARCHAR(100)`, are reported too.
+
+### alter-type
+
+A user-defined type is changed incompatibly.
+
+**Severity:** High
+
+Renaming a type or one of its values, or changing its attributes.
+
+### enum-value-added
+
+A value is added to an enum type.
+
+**Severity:** Low
+
+`ALTER TYPE ... ADD VALUE` cannot be undone.
+
+### add-not-null-column
+
+A required column is added without a default.
+
+**Severity:** High, Low on MySQL and MariaDB
+
+MySQL and MariaDB fill existing rows with an implicit default; the other databases reject the statement when the table has rows.
+
+### set-not-null
+
+An existing column becomes required.
+
+**Severity:** High, Low after `VALIDATE CONSTRAINT` on the same table
+
+Add a `CHECK (column IS NOT NULL) NOT VALID` constraint and validate it first.
+
+### add-foreign-key
+
+A foreign key is validated while writes are blocked.
+
+**Severity:** Medium
+
+Not reported with `NOT VALID`.
+
+### add-check-constraint
+
+A check constraint is validated while the table is locked.
+
+**Severity:** High, Medium on MySQL and MariaDB
+
+Not reported with `NOT VALID`.
+
+### add-unique-constraint
+
+A unique or primary key constraint builds its index under a lock.
+
+**Severity:** High on PostgreSQL. On MySQL and MariaDB, Medium for a primary key and Low otherwise
+
+Not reported with `USING INDEX`.
+
+### create-index-not-concurrent
+
+An index build blocks writes.
+
+**Severity:** Medium, or High when `require_concurrent_index = true`
+
+On MySQL and MariaDB only `FULLTEXT` and `SPATIAL` indexes are reported, as Medium.
+
+### create-unique-index
+
+A unique index fails on duplicate rows.
+
+**Severity:** Low
+
+Check for duplicates before the migration.
+
+### concurrently-in-transaction
+
+CONCURRENTLY is used inside a transaction.
+
+**Severity:** High
+
+PostgreSQL rejects the statement. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool.
+
+### table-rewrite
+
+The whole table is rewritten under a lock.
+
+**Severity:** High
+
+Adding a column with a volatile default, `SERIAL`, `IDENTITY` or a stored generated value; `SET TABLESPACE`, `SET LOGGED`, `VACUUM FULL`, `CLUSTER`; MySQL's `ENGINE`, `CONVERT TO`, `FORCE` and `ROW_FORMAT`.
+
+### blocking-maintenance
+
+A maintenance command blocks queries.
+
+**Severity:** High for `REINDEX`, otherwise Medium
+
+`REINDEX` and `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY`, and `LOCK TABLE`.
+
+### partition-change
+
+Attaching or detaching a partition locks.
+
+**Severity:** Medium
+
+`ATTACH PARTITION`, and `DETACH PARTITION` without `CONCURRENTLY`.
+
+### unsupported-by-dialect
+
+The statement fails on the selected database.
+
+**Severity:** High
+
+For example `ADD CONSTRAINT` on SQLite. Often a sign of the wrong `--dialect`.
+
+### unparsed-statement
+
+The statement could not be analyzed and needs a manual review.
+
+**Severity:** Medium, High if the text contains a command that removes data
+
+Statements that are neither parsed nor recognised, such as `DO` blocks. They are never skipped in silence.
+
+## Schema diff rules
+
+Reported by `migration_guard compare` only.
+
+### diff-table-added
+
+Table added.
+
+**Severity:** Info
+
+### diff-table-removed
+
+Table removed.
+
+**Severity:** Critical
+
+### diff-column-added
+
+Column added.
+
+**Severity:** Low
+
+### diff-column-removed
+
+Column removed.
+
+**Severity:** Critical
+
+### diff-column-type-changed
+
+Column type changed.
+
+**Severity:** High
+
+### diff-column-nullable-changed
+
+Column nullability changed.
+
+**Severity:** Medium
+
+### diff-column-default-changed
+
+Column default changed.
+
+**Severity:** Low
+
+### diff-index-added
+
+Index added.
+
+**Severity:** Info
+
+### diff-index-removed
+
+Index removed.
+
+**Severity:** Medium
+
+### diff-index-changed
+
+Index definition changed.
+
+**Severity:** Medium
+
+### diff-constraint-added
+
+Constraint added.
+
+**Severity:** Medium
+
+### diff-constraint-removed
+
+Constraint removed.
+
+**Severity:** Medium
+
+### diff-view-added
+
+View added.
+
+**Severity:** Info
+
+### diff-view-removed
+
+View removed.
+
+**Severity:** Medium
+
+### diff-view-changed
+
+View definition changed.
+
+**Severity:** Medium
