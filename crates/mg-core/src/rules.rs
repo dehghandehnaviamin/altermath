@@ -55,6 +55,10 @@ pub const RULES: &[RuleInfo] = &[
         "add-not-null-column",
         "A required column is added without a default",
     ),
+    rule(
+        "drop-default",
+        "A new required column loses its default again",
+    ),
     rule("set-not-null", "An existing column becomes required"),
     rule(
         "add-foreign-key",

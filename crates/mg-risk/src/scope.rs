@@ -1,7 +1,7 @@
 //! What the rules know besides the statement itself, and the findings that both
 //! the syntax tree rules and the text fallback report.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mg_core::finding::FindingBuilder;
 use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, RulesConfig, Severity};
@@ -18,12 +18,28 @@ pub(crate) struct FileState {
     pub replaced: HashSet<String>,
     /// Tables with a constraint validated earlier in the file.
     pub validated: HashSet<String>,
+    /// Required columns added with a default earlier in the file, as table and
+    /// column.
+    pub filled: HashSet<(String, String)>,
     pub in_transaction: bool,
+    /// Position of the current statement in the file.
+    pub position: usize,
+    /// Triggers the file creates, as name and table, with the position of the
+    /// last statement that does so.
+    pub triggers: HashMap<(String, String), usize>,
 }
 
 impl FileState {
     pub fn is_new(&self, table: &str) -> bool {
         self.created.contains(table)
+    }
+
+    /// Whether a later statement creates the trigger again. MySQL drops
+    /// triggers without naming the table.
+    pub fn trigger_returns(&self, trigger: &str, table: Option<&str>) -> bool {
+        self.triggers.iter().any(|((name, on), last)| {
+            name == trigger && table.is_none_or(|table| table == on) && *last > self.position
+        })
     }
 }
 

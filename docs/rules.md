@@ -68,7 +68,7 @@ A function, type, sequence or similar object is removed.
 
 **Severity:** Medium, High with `CASCADE`
 
-Types, functions, triggers, sequences, extensions, roles and so on.
+Types, functions, triggers, sequences, extensions, roles and so on. A trigger that is created again later in the file is not reported.
 
 ### drop-without-if-exists
 
@@ -156,6 +156,14 @@ A required column is added without a default.
 
 MySQL and MariaDB fill existing rows with an implicit default; the other databases reject the statement when the table has rows.
 
+### drop-default
+
+A new required column loses its default again.
+
+**Severity:** Medium
+
+Reported when the file adds a `NOT NULL` column with a default and then drops that default. Application versions that do not know the column can no longer insert rows, which matters while old and new versions run side by side. Django does this for every required field with a `default`; `db_default` (Django 5 or newer) keeps the default in the database.
+
 ### set-not-null
 
 An existing column becomes required.
@@ -170,13 +178,13 @@ A foreign key is validated while writes are blocked.
 
 **Severity:** Medium
 
-Not reported with `NOT VALID`.
+Not reported with `NOT VALID`, nor on PostgreSQL for a new column without a default: it is `NULL` in every row, so nothing is checked.
 
 ### add-check-constraint
 
 A check constraint is validated while the table is locked.
 
-**Severity:** High, Medium on MySQL and MariaDB
+**Severity:** High. Medium for a new column, whose rows all hold the same value, and on MySQL and MariaDB
 
 Not reported with `NOT VALID`.
 
@@ -186,7 +194,7 @@ A unique or primary key constraint builds its index under a lock.
 
 **Severity:** High on PostgreSQL. On MySQL and MariaDB, Medium for a primary key and Low otherwise
 
-Not reported with `USING INDEX`.
+Not reported with `USING INDEX`. A new unique column with a constant default fails as soon as the table has two rows.
 
 ### create-index-not-concurrent
 

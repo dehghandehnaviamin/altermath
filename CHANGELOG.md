@@ -4,6 +4,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `drop-default`, for a new required column whose default is dropped in the same file, as Django does.
+
+### Changed
+
+- `add-check-constraint` is Medium instead of High for a new column, since its rows all hold the same value.
+- `add-unique-constraint` says that a constant default on a new unique column fails with more than one row.
+
+### Fixed
+
+- A default such as `'...'::uuid` was reported as `table-rewrite`.
+- `add-foreign-key` was reported on PostgreSQL for new columns without a default, which are not checked.
+- `drop-object` was reported for triggers that the same file creates again.
+
 ## [1.0.0-beta.2]
 
 ### Fixed

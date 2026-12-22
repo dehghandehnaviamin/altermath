@@ -20,7 +20,6 @@ const VOLATILE_FUNCTIONS: &[&str] = &[
     "rand",
     "random",
     "timeofday",
-    "uuid",
     "uuid_generate_v1",
     "uuid_generate_v1mc",
     "uuid_generate_v4",
@@ -87,6 +86,7 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
                 scope,
                 table,
                 not_valid: parsed.not_valid,
+                filled: columns_with_default(parsed),
             };
             operations
                 .iter()
@@ -95,6 +95,28 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
         }
         _ => fallback::analyze(scope, parsed),
     }
+}
+
+/// Required columns the statement adds with a default, as table and column.
+pub(crate) fn columns_with_default(parsed: &ParsedStatement) -> Vec<(String, String)> {
+    let Some(Statement::AlterTable {
+        name, operations, ..
+    }) = &parsed.statement
+    else {
+        return Vec::new();
+    };
+    operations
+        .iter()
+        .filter_map(|operation| match operation {
+            AlterTableOperation::AddColumn { column_def, .. } => Some(column_def),
+            _ => None,
+        })
+        .filter(|column| {
+            let traits = ColumnTraits::of(column);
+            traits.required && traits.default.is_some()
+        })
+        .map(|column| (object_name(name), column.name.value.clone()))
+        .collect()
 }
 
 pub(crate) fn object_name(name: &ObjectName) -> String {
@@ -171,6 +193,8 @@ struct Alter<'a> {
     scope: &'a Scope<'a>,
     table: String,
     not_valid: bool,
+    /// See [`columns_with_default`], for this statement.
+    filled: Vec<(String, String)>,
 }
 
 impl Alter<'_> {
@@ -229,6 +253,7 @@ impl Alter<'_> {
         let scope = self.scope;
         let column = &definition.name.value;
         let traits = ColumnTraits::of(definition);
+        let filled = traits.default.is_some() || traits.numbered || traits.generated;
         let mut findings = Vec::new();
 
         if scope.sqlite() {
@@ -255,18 +280,26 @@ impl Alter<'_> {
             if traits.primary {
                 findings.push(scope.unique_constraint(&self.table, "PRIMARY KEY"));
             } else if traits.unique {
-                findings.push(scope.unique_constraint(&self.table, "UNIQUE constraint"));
+                let mut finding = scope.unique_constraint(&self.table, "UNIQUE constraint");
+                if traits.default.is_some() && !computed {
+                    finding.description = format!(
+                        "The migration fails if `{}` has more than one row, since all of them \
+                         get the same default.",
+                        self.table
+                    );
+                }
+                findings.push(finding);
             }
             if traits.check {
-                findings.push(self.check_constraint());
+                // Existing rows all get the same value, so only the scan is left.
+                findings.push(self.check_constraint(Severity::Medium));
             }
-            // MySQL parses inline REFERENCES but ignores it.
-            if traits.foreign_key && scope.postgres() {
+            // MySQL parses inline REFERENCES but ignores it. PostgreSQL does not
+            // check existing rows when the new column is NULL in all of them.
+            if traits.foreign_key && scope.postgres() && filled {
                 findings.push(self.foreign_key());
             }
         }
-
-        let filled = traits.default.is_some() || traits.numbered || traits.generated;
         if traits.required && !filled {
             findings.push(self.required_column(column));
         }
@@ -415,8 +448,53 @@ impl Alter<'_> {
             Op::SetDataType { data_type, .. } => {
                 self.redefine_column("ALTER COLUMN TYPE", column, data_type)
             }
+            Op::DropDefault => {
+                let key = (self.table.clone(), column.to_string());
+                if scope.file.filled.contains(&key) || self.filled.contains(&key) {
+                    vec![self.drop_default(column)]
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
+    }
+
+    fn drop_default(&self, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "drop-default",
+                Severity::Medium,
+                RiskCategory::Integrity,
+                "ddl-alter.html#DDL-ALTER-COLUMN-DEFAULT",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("DROP DEFAULT on new column {table}.{column}"))
+            .description(format!(
+                "Inserts into `{table}` that do not set `{column}` fail, such as those of the \
+                 previous application version."
+            ))
+            .technical_explanation(
+                "The column is NOT NULL, and the default that filled it for existing rows is \
+                 removed again. An application version that does not know the column cannot \
+                 insert rows any more.",
+            )
+            .operational_impact("None beyond the ALTER itself.")
+            .production_impact("Inserts fail while the previous version is still running.")
+            .estimated_lock(scope.brief_lock())
+            .estimated_runtime("Milliseconds")
+            .rollback_difficulty(RollbackDifficulty::Automatic)
+            .safer_alternative(format!(
+                "1. Add `{column}` and keep its default (`db_default` in Django 5 or newer)\n\
+                 2. Deploy the application version that sets the column\n\
+                 3. Drop the default in a later migration, if at all"
+            ))
+            .recommendation("Keep the default until every running version sets the column.")
+            .confidence(0.9)
+            .probability(0.6)
+            .build()
     }
 
     fn set_not_null(&self, column: &str) -> Finding {
@@ -526,7 +604,11 @@ impl Alter<'_> {
                 Vec::new()
             }
             TableConstraint::ForeignKey { .. } => vec![self.foreign_key()],
-            TableConstraint::Check { .. } => vec![self.check_constraint()],
+            TableConstraint::Check { .. } => vec![self.check_constraint(if scope.postgres() {
+                Severity::High
+            } else {
+                Severity::Medium
+            })],
             TableConstraint::FulltextOrSpatial { .. } => {
                 vec![scope.fulltext_index(&self.table)]
             }
@@ -573,17 +655,13 @@ impl Alter<'_> {
             .build()
     }
 
-    fn check_constraint(&self) -> Finding {
+    fn check_constraint(&self, severity: Severity) -> Finding {
         let scope = self.scope;
         let table = &self.table;
         scope
             .finding(
                 "add-check-constraint",
-                if scope.postgres() {
-                    Severity::High
-                } else {
-                    Severity::Medium
-                },
+                severity,
                 RiskCategory::Locking,
                 "sql-altertable.html",
             )
@@ -717,7 +795,12 @@ impl<'a> ColumnTraits<'a> {
 }
 
 fn is_volatile(expr: &Expr) -> bool {
-    mg_parser::words::upper_words(&expr.to_string(), mg_parser::words::Literals::Skip)
+    let text = expr.to_string();
+    // MySQL's function. UUID alone is a type, as in PostgreSQL's '...'::uuid.
+    if text.to_uppercase().contains("UUID()") {
+        return true;
+    }
+    mg_parser::words::upper_words(&text, mg_parser::words::Literals::Skip)
         .iter()
         .any(|word| {
             let name = word.rsplit('.').next().unwrap_or(word);

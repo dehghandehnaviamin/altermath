@@ -322,6 +322,12 @@ fn drop_statement(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
     if scope.file.is_new(name) {
         return Some(Vec::new());
     }
+    if kind == "TRIGGER" {
+        let table = text.position("ON").map(|on| text.name(on + 1));
+        if scope.file.trigger_returns(name, table) {
+            return Some(Vec::new());
+        }
+    }
 
     let mut findings = match kind {
         "TABLE" => scope.drop_table(name),

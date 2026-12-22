@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mg_core::{DatabaseKind, Finding, RulesConfig};
 use mg_parser::words::{contains_phrase, scan_words, Literals};
@@ -36,10 +36,12 @@ impl RiskEngine {
     fn analyze_file(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
         let mut state = FileState {
             replaced: replaced_tables(statements),
+            triggers: created_triggers(statements),
             ..FileState::default()
         };
         let mut findings = Vec::new();
-        for parsed in statements {
+        for (position, parsed) in statements.iter().enumerate() {
+            state.position = position;
             let scope = Scope {
                 database: self.database,
                 config: &self.config,
@@ -63,6 +65,7 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
     if let Some(table) = created_table(parsed) {
         state.created.insert(table);
     }
+    state.filled.extend(rules::columns_with_default(parsed));
 
     let words = scan_words(&parsed.sql, Literals::Skip);
     let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
@@ -101,6 +104,31 @@ fn created_table(parsed: &ParsedStatement) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Triggers created in the file, with the position of the last statement that
+/// creates them.
+fn created_triggers(statements: &[ParsedStatement]) -> HashMap<(String, String), usize> {
+    let mut triggers = HashMap::new();
+    for (position, parsed) in statements.iter().enumerate() {
+        let words = scan_words(&parsed.sql, Literals::Skip);
+        let is = |at: usize, word: &str| {
+            words
+                .get(at)
+                .is_some_and(|w| w.text.eq_ignore_ascii_case(word))
+        };
+        // CREATE [OR REPLACE] [CONSTRAINT] TRIGGER name ... ON table
+        let Some(at) = (1..=4).find(|&at| is(0, "CREATE") && is(at, "TRIGGER")) else {
+            continue;
+        };
+        let Some(on) = (at + 2..words.len()).find(|&i| is(i, "ON")) else {
+            continue;
+        };
+        if let (Some(name), Some(table)) = (words.get(at + 1), words.get(on + 1)) {
+            triggers.insert((name.text.clone(), table.text.clone()), position);
+        }
+    }
+    triggers
 }
 
 /// Names that tables created in the file are renamed to.

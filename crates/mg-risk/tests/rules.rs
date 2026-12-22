@@ -117,6 +117,15 @@ const POSTGRES: &[(&str, &[&str])] = &[
         &["table-rewrite HIGH"],
     ),
     (
+        "ALTER TABLE a ADD COLUMN x UUID NOT NULL \
+         DEFAULT '00000000-0000-0000-0000-000000000001'::uuid",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ADD COLUMN x TEXT DEFAULT gen_random_uuid()::text",
+        &["table-rewrite HIGH"],
+    ),
+    (
         "ALTER TABLE a ADD COLUMN x BIGSERIAL",
         &["table-rewrite HIGH"],
     ),
@@ -133,12 +142,14 @@ const POSTGRES: &[(&str, &[&str])] = &[
         &["add-unique-constraint HIGH"],
     ),
     (
-        "ALTER TABLE a ADD COLUMN x INT REFERENCES b (id)",
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT 1 REFERENCES b (id)",
         &["add-foreign-key MEDIUM"],
     ),
+    // All rows are NULL, which PostgreSQL knows without a look at them.
+    ("ALTER TABLE a ADD COLUMN x INT REFERENCES b (id)", &[]),
     (
         "ALTER TABLE a ADD COLUMN x INT CHECK (x > 0)",
-        &["add-check-constraint HIGH"],
+        &["add-check-constraint MEDIUM"],
     ),
     (
         "ALTER TABLE a ALTER COLUMN x TYPE BIGINT",
@@ -150,6 +161,26 @@ const POSTGRES: &[(&str, &[&str])] = &[
     ),
     ("ALTER TABLE a ALTER COLUMN x DROP NOT NULL", &[]),
     ("ALTER TABLE a ALTER COLUMN x SET DEFAULT 1", &[]),
+    ("ALTER TABLE a ALTER COLUMN x DROP DEFAULT", &[]),
+    (
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT 0 NOT NULL; \
+         ALTER TABLE a ALTER COLUMN x DROP DEFAULT",
+        &["drop-default MEDIUM"],
+    ),
+    (
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT 0 NOT NULL, ALTER COLUMN x DROP DEFAULT",
+        &["drop-default MEDIUM"],
+    ),
+    // Inserts without the column store NULL, or belong to another column.
+    (
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT 0; ALTER TABLE a ALTER COLUMN x DROP DEFAULT",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT 0 NOT NULL; \
+         ALTER TABLE b ALTER COLUMN x DROP DEFAULT; ALTER TABLE a ALTER COLUMN y DROP DEFAULT",
+        &[],
+    ),
     ("ALTER TABLE a ALTER COLUMN x SET STATISTICS 500", &[]),
     (
         "ALTER TABLE a MODIFY COLUMN x INT",
@@ -299,12 +330,21 @@ const MYSQL: &[(&str, &[&str])] = &[
         &[],
     ),
     (
+        "ALTER TABLE a ADD COLUMN x CHAR(36) DEFAULT (UUID())",
+        &["table-rewrite HIGH"],
+    ),
+    (
         "ALTER TABLE a ADD UNIQUE KEY k (x)",
         &["add-unique-constraint LOW"],
     ),
     (
         "ALTER TABLE a ADD PRIMARY KEY (x)",
         &["add-unique-constraint MEDIUM"],
+    ),
+    (
+        "ALTER TABLE `a` ADD COLUMN `x` INT DEFAULT 0 NOT NULL; \
+         ALTER TABLE `a` ALTER COLUMN `x` DROP DEFAULT",
+        &["drop-default MEDIUM"],
     ),
     ("ALTER TABLE a DROP PRIMARY KEY", &["drop-constraint HIGH"]),
     ("ALTER TABLE a ADD INDEX k (x)", &[]),
@@ -453,6 +493,8 @@ fn tables_created_in_the_same_file_are_exempt() {
             PostgreSQL,
             "CREATE TABLE a (id INT);\n\
              ALTER TABLE a ADD COLUMN x INT NOT NULL;\n\
+             ALTER TABLE a ADD COLUMN y INT DEFAULT 0 NOT NULL;\n\
+             ALTER TABLE a ALTER COLUMN y DROP DEFAULT;\n\
              CREATE INDEX i ON a (id);\n\
              ALTER TABLE a ADD CONSTRAINT c CHECK (id > 0);\n\
              UPDATE a SET x = 1;\n\
@@ -509,6 +551,47 @@ fn rebuilding_a_table_is_not_a_plain_drop() {
         ),
         ["table-rebuild MEDIUM"]
     );
+}
+
+#[test]
+fn replacing_a_trigger_is_not_reported() {
+    let create = "CREATE  TRIGGER tr AFTER UPDATE OF x ON a FOR EACH ROW EXECUTE FUNCTION f();";
+    let drop = "DROP TRIGGER IF EXISTS tr ON a;";
+    assert_eq!(found(PostgreSQL, &format!("{drop} {create}")), [""; 0]);
+    // The trigger is gone in the end.
+    assert_eq!(
+        found(PostgreSQL, &format!("{drop} {create} {drop}")),
+        ["drop-object MEDIUM"]
+    );
+    // Another table's trigger of the same name.
+    assert_eq!(
+        found(
+            PostgreSQL,
+            &format!("DROP TRIGGER IF EXISTS tr ON b; {create}")
+        ),
+        ["drop-object MEDIUM"]
+    );
+    assert_eq!(
+        found(
+            MySQL,
+            "DROP TRIGGER tr; CREATE TRIGGER tr BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1;"
+        ),
+        [""; 0]
+    );
+}
+
+#[test]
+fn unique_column_with_one_default_for_all_rows() {
+    let description = |sql| {
+        analyze_with(relaxed(), PostgreSQL, sql)[0]
+            .description
+            .clone()
+    };
+    assert!(
+        description("ALTER TABLE a ADD COLUMN x INT DEFAULT 1 UNIQUE")
+            .contains("more than one row")
+    );
+    assert!(!description("ALTER TABLE a ADD COLUMN x INT UNIQUE").contains("more than one row"));
 }
 
 #[test]
