@@ -387,6 +387,67 @@ const MYSQL: &[(&str, &[&str])] = &[
     ("ALTER TABLE a AUTO_INCREMENT = 1000", &[]),
     ("DROP TEMPORARY TABLE a", &[]),
     ("DELETE FROM a LIMIT 100", &[]),
+    // A new key column is numbered, so there are no duplicates.
+    (
+        "ALTER TABLE a ADD id INT AUTO_INCREMENT PRIMARY KEY",
+        &["table-rewrite HIGH"],
+    ),
+    // The primary key is replaced, not lost.
+    (
+        "ALTER TABLE a DROP PRIMARY KEY, ADD PRIMARY KEY (x)",
+        &["add-unique-constraint MEDIUM"],
+    ),
+    // The type of the new column stays the same.
+    (
+        "ALTER TABLE a ADD x INT; ALTER TABLE a MODIFY x INT NOT NULL",
+        &["alter-column-type MEDIUM"],
+    ),
+    (
+        "ALTER TABLE a ADD x INT; ALTER TABLE a MODIFY x BIGINT NOT NULL",
+        &["alter-column-type HIGH"],
+    ),
+    // Syntax the parser does not know
+    ("ALTER TABLE a RENAME b", &["rename-table HIGH"]),
+    (
+        "ALTER TABLE a MODIFY COLUMN IF EXISTS x INT AFTER y",
+        &["alter-column-type HIGH"],
+    ),
+    (
+        "CREATE OR REPLACE UNIQUE INDEX i ON a (x)",
+        &["create-unique-index LOW"],
+    ),
+    // IGNORE deletes rows that are duplicates.
+    (
+        "ALTER IGNORE TABLE a ADD UNIQUE (x)",
+        &["unparsed-statement HIGH"],
+    ),
+    // Statements chosen at run time
+    (
+        "SET @n = (SELECT COUNT(*) FROM information_schema.columns); \
+         SET @s = IF(@n > 0, 'ALTER TABLE a DROP COLUMN x', 'SELECT 1'); \
+         PREPARE s FROM @s; EXECUTE s; DEALLOCATE PREPARE s",
+        &["drop-column CRITICAL"],
+    ),
+    (
+        "SET @s = CONCAT('DROP TABLE ', @t); PREPARE s FROM @s; EXECUTE s",
+        &["unparsed-statement MEDIUM"],
+    ),
+    // The table may exist already.
+    (
+        "SET @s = IF(@@version > 8, 'CREATE TABLE a (x INT)', 'SELECT 1'); PREPARE s FROM @s; \
+         DROP TABLE a",
+        &["drop-table CRITICAL"],
+    ),
+    // Procedures
+    ("CALL p()", &["unparsed-statement MEDIUM"]),
+    (
+        "DROP PROCEDURE IF EXISTS p; \
+         CREATE PROCEDURE p() BEGIN DELETE FROM a; END; \
+         CALL p(); CALL p(); DROP PROCEDURE p",
+        &["unparsed-statement HIGH"],
+    ),
+    ("CREATE PROCEDURE p() BEGIN SELECT 1; END; CALL p()", &[]),
+    ("DROP PROCEDURE p", &["drop-object MEDIUM"]),
 ];
 
 const SQLITE: &[(&str, &[&str])] = &[
@@ -550,6 +611,97 @@ fn rebuilding_a_table_is_not_a_plain_drop() {
              ALTER TABLE a_new RENAME TO a;"
         ),
         ["table-rebuild MEDIUM"]
+    );
+}
+
+#[test]
+fn a_rebuild_needs_a_copy_of_the_rows() {
+    // The old table is moved away first.
+    let swap = "ALTER TABLE a RENAME TO a_old;\n\
+                CREATE TABLE IF NOT EXISTS a (id INTEGER);\n\
+                INSERT INTO a (id) SELECT id FROM a_old;\n\
+                DROP TABLE a_old;";
+    let findings = analyze_with(RulesConfig::default(), SQLite, swap);
+    assert_eq!(describe(&findings), ["table-rebuild MEDIUM"]);
+    assert_eq!(findings[0].title, "Rebuild of table a");
+
+    // The rows wait in a temporary table.
+    let restore = "CREATE TABLE IF NOT EXISTS t (id INTEGER);\n\
+                   INSERT INTO t SELECT id FROM a;\n\
+                   DROP TABLE a;\n\
+                   CREATE TABLE a (id INTEGER);\n\
+                   INSERT INTO a SELECT id FROM t;\n\
+                   DROP TABLE t;";
+    assert_eq!(found(SQLite, restore), ["table-rebuild MEDIUM"]);
+
+    // Without a copy, or with one to another table, the rows are lost.
+    for sql in [
+        "CREATE TABLE b (id INTEGER); DROP TABLE a; ALTER TABLE b RENAME TO a;",
+        "DROP TABLE a; CREATE TABLE a (id INTEGER);",
+        "CREATE TABLE b (id INTEGER); INSERT INTO b SELECT id FROM a WHERE x;\n\
+         DROP TABLE a; CREATE TABLE a (id INTEGER);",
+    ] {
+        assert_eq!(found(SQLite, sql), ["drop-table CRITICAL"], "{sql}");
+    }
+    // The backup is kept, so only the name is a problem.
+    assert_eq!(
+        found(
+            SQLite,
+            "ALTER TABLE a RENAME TO a_old; CREATE TABLE a (id INTEGER);"
+        ),
+        ["rename-table HIGH"]
+    );
+}
+
+#[test]
+fn filling_new_columns_loses_no_values() {
+    for (database, sql, expected) in [
+        (
+            PostgreSQL,
+            "ALTER TABLE a ADD COLUMN x INT; UPDATE a SET x = 1;",
+            "update-without-where MEDIUM",
+        ),
+        (
+            PostgreSQL,
+            "ALTER TABLE a ADD COLUMN x INT; UPDATE a SET x = 1, y = 2;",
+            "update-without-where HIGH",
+        ),
+        // The column may have been there before.
+        (
+            PostgreSQL,
+            "ALTER TABLE a ADD COLUMN IF NOT EXISTS x INT; UPDATE a SET x = 1;",
+            "update-without-where HIGH",
+        ),
+    ] {
+        assert_eq!(found(database, sql), [expected], "{sql}");
+    }
+}
+
+#[test]
+fn objects_that_are_created_again_are_not_lost() {
+    assert_eq!(
+        found(SQLite, "DROP INDEX i; CREATE INDEX i ON a (x);"),
+        [""; 0]
+    );
+    assert_eq!(
+        found(PostgreSQL, "DROP VIEW v; CREATE VIEW v AS SELECT 1;"),
+        [""; 0]
+    );
+    // CASCADE also removes objects that do not come back.
+    assert_eq!(
+        found(
+            PostgreSQL,
+            "DROP VIEW v CASCADE; CREATE VIEW v AS SELECT 1;"
+        ),
+        ["drop-view HIGH"]
+    );
+    // Functions can share a name.
+    assert_eq!(
+        found(
+            PostgreSQL,
+            "DROP FUNCTION f(int); CREATE FUNCTION f(text) RETURNS int AS 'SELECT 1' LANGUAGE sql;"
+        ),
+        ["drop-object MEDIUM"]
     );
 }
 

@@ -44,7 +44,7 @@ A view that queries may depend on is removed.
 
 **Severity:** Medium, High with `CASCADE`
 
-Views and materialized views.
+Views and materialized views. A view that is created again later in the file is not reported, unless it is dropped with `CASCADE`.
 
 ### drop-index
 
@@ -52,7 +52,7 @@ An index is removed.
 
 **Severity:** Medium
 
-On PostgreSQL, `DROP INDEX CONCURRENTLY` avoids blocking the table.
+On PostgreSQL, `DROP INDEX CONCURRENTLY` avoids blocking the table. On SQLite, an index that is created again later in the file is not reported.
 
 ### drop-constraint
 
@@ -60,7 +60,7 @@ A constraint that protects data is removed.
 
 **Severity:** Medium, High for a primary key
 
-Includes MySQL's `DROP FOREIGN KEY` and `DROP CHECK`.
+Includes MySQL's `DROP FOREIGN KEY` and `DROP CHECK`. A primary key that the same statement replaces is not reported.
 
 ### drop-object
 
@@ -68,7 +68,7 @@ A function, type, sequence or similar object is removed.
 
 **Severity:** Medium, High with `CASCADE`
 
-Types, functions, triggers, sequences, extensions, roles and so on. A trigger that is created again later in the file is not reported.
+Types, functions, triggers, sequences, extensions, roles and so on. A trigger that is created again later in the file is not reported, nor is a procedure or function on MySQL that the file creates itself.
 
 ### drop-without-if-exists
 
@@ -96,7 +96,7 @@ A condition that is always true, such as `WHERE 1 = 1`, counts as missing.
 
 UPDATE affects every row of a table.
 
-**Severity:** High
+**Severity:** High, Medium when only columns added earlier in the file are filled
 
 A condition that is always true, such as `WHERE true`, counts as missing.
 
@@ -106,7 +106,7 @@ A table is replaced by a new copy of itself.
 
 **Severity:** Medium
 
-Reported instead of `drop-table` when a table created in the same file takes the name of the dropped one.
+Reported instead of `drop-table` when the file copies the rows with `INSERT ... SELECT` to a table that takes the name of the dropped one. Without such a copy it is a `drop-table`.
 
 ### rename-table
 
@@ -128,7 +128,7 @@ Includes MySQL's `CHANGE COLUMN` with a new name.
 
 A column definition is changed.
 
-**Severity:** High
+**Severity:** High, Medium on MySQL and MariaDB for a column added earlier in the file with the same type
 
 PostgreSQL's `ALTER COLUMN ... TYPE` and MySQL's `MODIFY` and `CHANGE`. The current type is not known, so changes that are in fact cheap, such as `VARCHAR(50)` to `VARCHAR(100)`, are reported too.
 
@@ -259,6 +259,10 @@ The statement could not be analyzed and needs a manual review.
 **Severity:** Medium, High if the text contains a command that removes data
 
 Statements that are neither parsed nor recognised, such as `DO` blocks. They are never skipped in silence.
+
+The body of a procedure is not analyzed, so the first `CALL` of a procedure is reported, unless the file creates it and it changes nothing.
+
+On MySQL and MariaDB, the SQL that `PREPARE` runs is analyzed when it is written out in the file, also as one of the choices of `IF(...)`. SQL that is put together with `CONCAT` or read from a table is reported here.
 
 ## Schema diff rules
 

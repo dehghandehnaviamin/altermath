@@ -2,6 +2,7 @@
 
 mod engine;
 mod fallback;
+mod outline;
 mod rules;
 mod scope;
 

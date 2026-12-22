@@ -3,9 +3,9 @@
 use mg_core::{Finding, RiskCategory, RollbackDifficulty, Severity};
 use mg_parser::ParsedStatement;
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTableOperation, BinaryOperator, ColumnDef, ColumnOption, DataType,
-    Expr, FromTable, GeneratedAs, GeneratedExpressionMode, ObjectName, ObjectType, Statement,
-    TableConstraint, TableFactor, TableWithJoins, Value,
+    AlterColumnOperation, AlterTableOperation, AssignmentTarget, BinaryOperator, ColumnDef,
+    ColumnOption, DataType, Expr, FromTable, GeneratedAs, GeneratedExpressionMode, ObjectName,
+    ObjectType, Statement, TableConstraint, TableFactor, TableWithJoins, Value,
 };
 
 use crate::fallback;
@@ -57,9 +57,28 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
             }
         }
         Statement::Update {
-            table, selection, ..
+            table,
+            selection,
+            assignments,
+            ..
         } => unconditional_target(scope, Some(table), selection.as_ref())
-            .map(|table| scope.update_all(&table))
+            .map(|table| {
+                let only_new = assignments.iter().all(|assignment| {
+                    let AssignmentTarget::ColumnName(column) = &assignment.target else {
+                        return false;
+                    };
+                    let column = column.0.last().map_or("", |part| part.value.as_str());
+                    scope
+                        .file
+                        .added
+                        .contains_key(&(table.clone(), column.to_string()))
+                });
+                if only_new {
+                    scope.backfill(&table)
+                } else {
+                    scope.update_all(&table)
+                }
+            })
             .into_iter()
             .collect(),
         Statement::CreateIndex(index) => scope.create_index(&NewIndex {
@@ -87,6 +106,12 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
                 table,
                 not_valid: parsed.not_valid,
                 filled: columns_with_default(parsed),
+                adds_primary: operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey { .. })
+                    )
+                }),
             };
             operations
                 .iter()
@@ -119,6 +144,31 @@ pub(crate) fn columns_with_default(parsed: &ParsedStatement) -> Vec<(String, Str
         .collect()
 }
 
+/// Columns the statement adds, by table and column, with their data types.
+pub(crate) fn added_columns(parsed: &ParsedStatement) -> Vec<((String, String), String)> {
+    let Some(Statement::AlterTable {
+        name, operations, ..
+    }) = &parsed.statement
+    else {
+        return Vec::new();
+    };
+    operations
+        .iter()
+        .filter_map(|operation| match operation {
+            AlterTableOperation::AddColumn { column_def, .. } => Some((
+                (object_name(name), column_def.name.value.clone()),
+                type_name(&column_def.data_type),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A data type in a form that can be compared.
+fn type_name(data_type: &DataType) -> String {
+    data_type.to_string().to_lowercase()
+}
+
 pub(crate) fn object_name(name: &ObjectName) -> String {
     name.0
         .iter()
@@ -135,13 +185,16 @@ fn drop_objects(
     cascade: bool,
     parsed: &ParsedStatement,
 ) -> Vec<Finding> {
-    let names: Vec<String> = names
+    let mut names: Vec<String> = names
         .iter()
         .map(object_name)
         .filter(|name| !scope.file.is_new(name))
         .collect();
     let kind = object_type.to_string();
     let concurrent = fallback::has_word(&parsed.sql, "CONCURRENTLY");
+    if !cascade {
+        names.retain(|name| !scope.is_replaced(&kind, name, None));
+    }
 
     let mut findings: Vec<Finding> = names
         .iter()
@@ -155,7 +208,10 @@ fn drop_objects(
         .collect();
 
     if !if_exists && !names.is_empty() {
-        findings.extend(scope.missing_if_exists(&kind, &names.join(", ")));
+        names.retain(|name| scope.file.rebuilt(name).is_none());
+        if !names.is_empty() {
+            findings.extend(scope.missing_if_exists(&kind, &names.join(", ")));
+        }
     }
     findings
 }
@@ -195,6 +251,8 @@ struct Alter<'a> {
     not_valid: bool,
     /// See [`columns_with_default`], for this statement.
     filled: Vec<(String, String)>,
+    /// The statement adds a primary key, so one it drops is only replaced.
+    adds_primary: bool,
 }
 
 impl Alter<'_> {
@@ -232,6 +290,12 @@ impl Alter<'_> {
                 }
                 findings
             }
+            Op::DropConstraint { name, .. }
+                if self.adds_primary && name.value.to_lowercase().ends_with("_pkey") =>
+            {
+                Vec::new()
+            }
+            Op::DropPrimaryKey if self.adds_primary => Vec::new(),
             Op::AddConstraint(constraint) => self.add_constraint(constraint),
             Op::DropConstraint { name, .. } if !scope.sqlite() => {
                 vec![scope.drop_constraint(&self.table, &name.value, false)]
@@ -268,7 +332,7 @@ impl Alter<'_> {
             }
         } else {
             let computed = traits.stored || traits.default.is_some_and(is_volatile);
-            if computed || (scope.postgres() && traits.numbered) {
+            if computed || traits.numbered {
                 findings.push(scope.rewrite(
                     &self.table,
                     &format!("ADD COLUMN {column}"),
@@ -277,9 +341,11 @@ impl Alter<'_> {
                      3. Backfill existing rows in batches",
                 ));
             }
-            if traits.primary {
+            // Numbers never repeat, and MySQL builds the key during the rewrite.
+            let numbered_key = traits.numbered && scope.mysql();
+            if traits.primary && !numbered_key {
                 findings.push(scope.unique_constraint(&self.table, "PRIMARY KEY"));
-            } else if traits.unique {
+            } else if traits.unique && !numbered_key {
                 let mut finding = scope.unique_constraint(&self.table, "UNIQUE constraint");
                 if traits.default.is_some() && !computed {
                     finding.description = format!(
@@ -549,6 +615,10 @@ impl Alter<'_> {
         if scope.sqlite() || (scope.postgres() && action != "ALTER COLUMN TYPE") {
             return vec![self.unsupported(action)];
         }
+        let key = (table.clone(), column.to_string());
+        if scope.mysql() && scope.file.added.get(&key) == Some(&type_name(data_type)) {
+            return vec![self.change_attributes(action, column)];
+        }
         vec![scope
             .finding(
                 "alter-column-type",
@@ -584,6 +654,42 @@ impl Alter<'_> {
             .confidence(0.8)
             .probability(0.8)
             .build()]
+    }
+
+    /// MySQL has to repeat the type to change NOT NULL or the default.
+    fn change_attributes(&self, action: &str, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "alter-column-type",
+                Severity::Medium,
+                RiskCategory::Performance,
+                "sql-altertable.html",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("{action} {table}.{column} keeps the type"))
+            .description(format!(
+                "`{table}` may be rebuilt to change the column, while reads and writes continue."
+            ))
+            .technical_explanation(
+                "The type is the one the column was added with, so only attributes such as NOT \
+                 NULL change. InnoDB does that in place, but a change of NOT NULL rebuilds the \
+                 table.",
+            )
+            .operational_impact("Heavy I/O and disk space for a second copy of the table.")
+            .production_impact("Adding NOT NULL fails if a row is still NULL.")
+            .estimated_lock(scope.brief_lock())
+            .estimated_runtime("Up to proportional to table size")
+            .rollback_difficulty(RollbackDifficulty::Automatic)
+            .safer_alternative(
+                "Add ALGORITHM=INPLACE, LOCK=NONE so the statement fails instead of blocking \
+                 writes.",
+            )
+            .recommendation("Fill every row first and run it in a quiet period.")
+            .confidence(0.8)
+            .probability(0.6)
+            .build()
     }
 
     fn add_constraint(&self, constraint: &TableConstraint) -> Vec<Finding> {

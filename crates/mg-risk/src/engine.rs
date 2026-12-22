@@ -1,10 +1,9 @@
-use std::collections::{HashMap, HashSet};
-
 use mg_core::{DatabaseKind, Finding, RulesConfig};
 use mg_parser::words::{contains_phrase, scan_words, Literals};
 use mg_parser::ParsedStatement;
-use sqlparser::ast::{AlterTableOperation, Statement};
+use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
 
+use crate::outline::Outline;
 use crate::rules::{self, object_name};
 use crate::scope::{FileState, Scope};
 
@@ -35,8 +34,7 @@ impl RiskEngine {
 
     fn analyze_file(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
         let mut state = FileState {
-            replaced: replaced_tables(statements),
-            triggers: created_triggers(statements),
+            outline: Outline::of(statements),
             ..FileState::default()
         };
         let mut findings = Vec::new();
@@ -62,13 +60,20 @@ impl RiskEngine {
 }
 
 fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
-    if let Some(table) = created_table(parsed) {
-        state.created.insert(table);
-    }
     state.filled.extend(rules::columns_with_default(parsed));
 
     let words = scan_words(&parsed.sql, Literals::Skip);
     let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
+    // What only happens under a condition is not certain to have happened.
+    if !parsed.conditional {
+        if let Some(table) = created_table(state, parsed) {
+            state.created.insert(table);
+        }
+        state.gone.extend(removed_tables(parsed));
+        if !contains_phrase(&upper, &["IF", "NOT", "EXISTS"]) {
+            state.added.extend(rules::added_columns(parsed));
+        }
+    }
     match upper.first().map(String::as_str) {
         Some("CREATE") => {
             // CREATE TYPE name, CREATE VIEW name and so on, but not the
@@ -84,6 +89,7 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
         Some("START") if contains_phrase(&upper, &["START", "TRANSACTION"]) => {
             state.in_transaction = true;
         }
+        Some("CALL") => state.called.extend(words.get(1).map(|w| w.text.clone())),
         Some("COMMIT" | "END") => state.in_transaction = false,
         // ROLLBACK TO SAVEPOINT stays in the transaction.
         Some("ROLLBACK") if !upper.iter().any(|w| w == "TO") => state.in_transaction = false,
@@ -97,60 +103,30 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
 }
 
 /// The table a statement is certain to create.
-fn created_table(parsed: &ParsedStatement) -> Option<String> {
+fn created_table(state: &FileState, parsed: &ParsedStatement) -> Option<String> {
+    let Some(Statement::CreateTable(table)) = &parsed.statement else {
+        return None;
+    };
+    let name = object_name(&table.name);
+    (!table.if_not_exists || state.gone.contains(&name)).then_some(name)
+}
+
+/// Tables that no longer exist under their name after the statement.
+fn removed_tables(parsed: &ParsedStatement) -> Vec<String> {
     match &parsed.statement {
-        Some(Statement::CreateTable(table)) if !table.if_not_exists => {
-            Some(object_name(&table.name))
-        }
-        _ => None,
-    }
-}
-
-/// Triggers created in the file, with the position of the last statement that
-/// creates them.
-fn created_triggers(statements: &[ParsedStatement]) -> HashMap<(String, String), usize> {
-    let mut triggers = HashMap::new();
-    for (position, parsed) in statements.iter().enumerate() {
-        let words = scan_words(&parsed.sql, Literals::Skip);
-        let is = |at: usize, word: &str| {
-            words
-                .get(at)
-                .is_some_and(|w| w.text.eq_ignore_ascii_case(word))
-        };
-        // CREATE [OR REPLACE] [CONSTRAINT] TRIGGER name ... ON table
-        let Some(at) = (1..=4).find(|&at| is(0, "CREATE") && is(at, "TRIGGER")) else {
-            continue;
-        };
-        let Some(on) = (at + 2..words.len()).find(|&i| is(i, "ON")) else {
-            continue;
-        };
-        if let (Some(name), Some(table)) = (words.get(at + 1), words.get(on + 1)) {
-            triggers.insert((name.text.clone(), table.text.clone()), position);
-        }
-    }
-    triggers
-}
-
-/// Names that tables created in the file are renamed to.
-fn replaced_tables(statements: &[ParsedStatement]) -> HashSet<String> {
-    let mut created = HashSet::new();
-    let mut replaced = HashSet::new();
-    for parsed in statements {
-        created.extend(created_table(parsed));
-        let Some(Statement::AlterTable {
+        Some(Statement::Drop {
+            object_type: ObjectType::Table,
+            names,
+            ..
+        }) => names.iter().map(object_name).collect(),
+        Some(Statement::AlterTable {
             name, operations, ..
-        }) = &parsed.statement
-        else {
-            continue;
-        };
-        if !created.contains(&object_name(name)) {
-            continue;
+        }) if operations
+            .iter()
+            .any(|operation| matches!(operation, AlterTableOperation::RenameTable { .. })) =>
+        {
+            vec![object_name(name)]
         }
-        for operation in operations {
-            if let AlterTableOperation::RenameTable { table_name } = operation {
-                replaced.insert(object_name(table_name));
-            }
-        }
+        _ => Vec::new(),
     }
-    replaced
 }

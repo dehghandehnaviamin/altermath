@@ -47,6 +47,12 @@ const HARMLESS: &[&str] = &[
     "VACUUM",
 ];
 
+/// Words of procedure bodies that change a schema or existing rows.
+const CHANGES: &[&str] = &[
+    "ALTER", "CALL", "CREATE", "DELETE", "DROP", "EXECUTE", "PREPARE", "RENAME", "TRUNCATE",
+    "UPDATE",
+];
+
 /// Objects whose creation does not affect existing ones.
 const CREATABLE: &[&str] = &[
     "AGGREGATE",
@@ -106,8 +112,14 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
             Literals::Include
         },
     );
-    let destructive = DESTRUCTIVE.iter().any(|p| contains_phrase(&words, p));
-    if known && !destructive {
+    // With a new unique key, IGNORE deletes the rows that are duplicates.
+    let destructive = DESTRUCTIVE
+        .iter()
+        .chain([["ALTER", "IGNORE"].as_slice()].iter())
+        .any(|p| contains_phrase(&words, p));
+    let dynamic = matches!(text.upper.first().map(String::as_str), Some("EXECUTE"))
+        && text.is(1, "IMMEDIATE");
+    if known && !destructive && !dynamic {
         return Vec::new();
     }
     vec![unparsed(scope, parsed, &words, destructive)]
@@ -266,9 +278,42 @@ fn recognize(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec
             "CLUSTER",
             "pg_repack orders the table without a long lock.",
         )]),
+        "CALL" => call(scope, text, parsed),
+        "EXECUTE" if text.is(1, "IMMEDIATE") => None,
         word if HARMLESS.contains(&word) => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// `CALL`, which is as risky as the body of the procedure.
+fn call(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec<Finding>> {
+    let name = text.name(1);
+    if scope.file.called.contains(name) {
+        return Some(Vec::new());
+    }
+    let body = scope.file.outline.procedure(name);
+    let words = body.map_or_else(Vec::new, |sql| upper_words(sql, Literals::Include));
+    // The first word is the CREATE of the procedure itself.
+    let changes = words.iter().skip(1).any(|w| CHANGES.contains(&w.as_str()));
+    if body.is_some() && !changes {
+        return Some(Vec::new());
+    }
+    let destructive = DESTRUCTIVE.iter().any(|p| contains_phrase(&words, p));
+    let mut finding = unparsed(scope, parsed, &text.upper, destructive);
+    finding.title = format!("Could not analyze: CALL {name}");
+    finding.description = if destructive {
+        format!(
+            "`{name}` contains commands that remove data, but its effect could not be determined."
+        )
+    } else {
+        format!("The effect of `{name}` could not be determined.")
+    };
+    finding.technical_explanation = if body.is_some() {
+        "The commands in the body of a procedure are not analyzed.".into()
+    } else {
+        "The procedure is not created in this file.".into()
+    };
+    Some(vec![finding])
 }
 
 fn create(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
@@ -322,11 +367,9 @@ fn drop_statement(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
     if scope.file.is_new(name) {
         return Some(Vec::new());
     }
-    if kind == "TRIGGER" {
-        let table = text.position("ON").map(|on| text.name(on + 1));
-        if scope.file.trigger_returns(name, table) {
-            return Some(Vec::new());
-        }
+    let table = text.position("ON").map(|on| text.name(on + 1));
+    if !cascade && scope.is_replaced(kind, name, table) {
+        return Some(Vec::new());
     }
 
     let mut findings = match kind {

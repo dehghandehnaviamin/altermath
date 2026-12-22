@@ -3,6 +3,7 @@
 pub mod dialect;
 pub mod extractor;
 pub mod migration;
+mod prepared;
 pub mod splitter;
 pub mod words;
 

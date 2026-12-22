@@ -10,6 +10,8 @@ pub struct RawStatement {
     pub sql: String,
     /// 1-based line of the first word.
     pub line: usize,
+    /// Only run under a condition that the migration checks itself.
+    pub conditional: bool,
 }
 
 /// Splits `content` at statement delimiters.
@@ -160,6 +162,7 @@ impl Splitter {
             self.statements.push(RawStatement {
                 sql: self.current.trim().to_string(),
                 line,
+                conditional: false,
             });
         }
         self.current.clear();

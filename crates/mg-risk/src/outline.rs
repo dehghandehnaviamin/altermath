@@ -1,0 +1,232 @@
+//! What a migration file does as a whole. Some statements can only be judged
+//! together with later ones, such as a DROP before the object is created again.
+
+use std::collections::HashMap;
+
+use mg_parser::words::{scan_words, Literals, Word};
+use mg_parser::ParsedStatement;
+use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
+
+use crate::rules::object_name;
+
+/// Objects that are found by name, without tables.
+const KINDS: &[&str] = &["EVENT", "FUNCTION", "INDEX", "PROCEDURE", "TRIGGER", "VIEW"];
+
+/// A step from one table to another, at a position in the file.
+#[derive(Debug)]
+struct Step {
+    at: usize,
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Outline {
+    /// Tables renamed.
+    renames: Vec<Step>,
+    /// Rows read from one table and inserted into another.
+    copies: Vec<Step>,
+    tables_created: Vec<(usize, String)>,
+    tables_dropped: Vec<(usize, String)>,
+    /// Other objects created, by kind and name.
+    objects: HashMap<(String, String), Vec<usize>>,
+    /// Triggers with their table.
+    triggers: Vec<(usize, String, String)>,
+    /// Procedures with the statement that creates them.
+    procedures: HashMap<String, String>,
+}
+
+impl Outline {
+    pub fn of(statements: &[ParsedStatement]) -> Self {
+        let mut outline = Self::default();
+        for (at, parsed) in statements.iter().enumerate() {
+            outline.add(at, parsed);
+        }
+        outline
+    }
+
+    fn add(&mut self, at: usize, parsed: &ParsedStatement) {
+        match &parsed.statement {
+            Some(Statement::CreateTable(table)) => {
+                self.tables_created.push((at, object_name(&table.name)));
+            }
+            Some(Statement::Drop {
+                object_type: ObjectType::Table,
+                names,
+                ..
+            }) => self
+                .tables_dropped
+                .extend(names.iter().map(|name| (at, object_name(name)))),
+            Some(Statement::AlterTable {
+                name, operations, ..
+            }) => {
+                for operation in operations {
+                    if let AlterTableOperation::RenameTable { table_name } = operation {
+                        self.renames.push(Step {
+                            at,
+                            from: object_name(name),
+                            to: object_name(table_name),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let words = scan_words(&parsed.sql, Literals::Skip);
+        let is = |i: usize, text: &str| is_word(&words, i, text);
+        let name = |i: usize| words.get(i).map(|w| w.text.clone());
+
+        // INSERT INTO b SELECT ... FROM a, CREATE TABLE b AS SELECT ... FROM a
+        let target = if is(0, "INSERT") || is(0, "REPLACE") {
+            words
+                .iter()
+                .position(|w| w.text.eq_ignore_ascii_case("INTO"))
+                .and_then(|into| name(into + 1))
+        } else {
+            match &parsed.statement {
+                Some(Statement::CreateTable(table)) if table.query.is_some() => {
+                    Some(object_name(&table.name))
+                }
+                _ => None,
+            }
+        };
+        if let Some(to) = target {
+            for pair in words.windows(2) {
+                if is_word(pair, 0, "FROM") || is_word(pair, 0, "JOIN") {
+                    self.copies.push(Step {
+                        at,
+                        from: pair[1].text.clone(),
+                        to: to.clone(),
+                    });
+                }
+            }
+        }
+
+        if !is(0, "CREATE") {
+            return;
+        }
+        let Some(kind_at) = (1..words.len().min(7)).find(|&i| KINDS.iter().any(|k| is(i, k)))
+        else {
+            return;
+        };
+        let mut kind = words[kind_at].text.to_uppercase();
+        if kind == "VIEW" && is(kind_at - 1, "MATERIALIZED") {
+            kind = "MATERIALIZED VIEW".into();
+        }
+        let mut name_at = kind_at + 1;
+        if is(name_at, "CONCURRENTLY") {
+            name_at += 1;
+        }
+        if is(name_at, "IF") {
+            name_at += 3;
+        }
+        let Some(object) = name(name_at) else {
+            return;
+        };
+        match kind.as_str() {
+            // ... TRIGGER name ... ON table
+            "TRIGGER" => {
+                let table = (name_at + 1..words.len())
+                    .find(|&i| is(i, "ON"))
+                    .and_then(|on| name(on + 1));
+                self.triggers.extend(table.map(|t| (at, object, t)));
+            }
+            _ => {
+                if kind == "PROCEDURE" {
+                    self.procedures.insert(object.clone(), parsed.sql.clone());
+                }
+                self.objects.entry((kind, object)).or_default().push(at);
+            }
+        }
+    }
+
+    /// Whether an object is created again after `now`.
+    pub fn returns(&self, kind: &str, name: &str, now: usize) -> bool {
+        self.created_at(kind, name).iter().any(|&at| at > now)
+    }
+
+    /// Whether an object was created before `now`.
+    pub fn exists(&self, kind: &str, name: &str, now: usize) -> bool {
+        self.created_at(kind, name).iter().any(|&at| at < now)
+    }
+
+    fn created_at(&self, kind: &str, name: &str) -> &[usize] {
+        self.objects
+            .get(&(kind.to_string(), name.to_string()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the trigger is created again after `now`. MySQL drops triggers
+    /// without naming the table.
+    pub fn trigger_returns(&self, trigger: &str, table: Option<&str>, now: usize) -> bool {
+        self.triggers.iter().any(|(at, name, on)| {
+            *at > now && name == trigger && table.is_none_or(|table| table == on)
+        })
+    }
+
+    pub fn procedure(&self, name: &str) -> Option<&str> {
+        self.procedures.get(name).map(String::as_str)
+    }
+
+    /// The table that is rebuilt when `dropped` is dropped at `now`, because
+    /// its rows were copied to the table that takes its place.
+    pub fn rebuilt(&self, dropped: &str, now: usize) -> Option<String> {
+        let copied = |to: &str| self.copied(dropped, to, 0, now);
+
+        // CREATE new; copy; DROP old; RENAME new TO old
+        let replaced = self
+            .renames
+            .iter()
+            .any(|r| r.to == dropped && copied(&r.from) && self.creates(&r.from, 0, r.at));
+        // Copy to a temporary table; DROP old; CREATE old; copy back
+        let restored = self.creates(dropped, now, usize::MAX)
+            && self
+                .copies
+                .iter()
+                .any(|c| c.to == dropped && c.at > now && copied(&c.from));
+        if replaced || restored {
+            return Some(dropped.to_string());
+        }
+        // RENAME old TO backup; CREATE old; copy; DROP backup
+        self.renames
+            .iter()
+            .find(|r| r.to == dropped && self.creates(&r.from, r.at, now) && copied(&r.from))
+            .map(|r| r.from.clone())
+    }
+
+    /// Whether `table` only held rows of a table while that was rebuilt.
+    pub fn is_scratch(&self, table: &str, now: usize) -> bool {
+        self.creates(table, 0, now)
+            && self
+                .copies
+                .iter()
+                .any(|c| c.at < now && c.to == table && self.copied(table, &c.from, c.at, now))
+    }
+
+    /// Whether renaming `old` at `now` only moves it away for a rebuild, which
+    /// is reported when the renamed table is dropped.
+    pub fn moved_for_rebuild(&self, old: &str, new: &str, now: usize) -> bool {
+        self.tables_dropped.iter().any(|(at, name)| {
+            *at > now && name == new && self.rebuilt(new, *at).as_deref() == Some(old)
+        })
+    }
+
+    fn creates(&self, table: &str, after: usize, before: usize) -> bool {
+        self.tables_created
+            .iter()
+            .any(|(at, name)| name == table && (after..before).contains(at))
+    }
+
+    fn copied(&self, from: &str, to: &str, after: usize, before: usize) -> bool {
+        self.copies
+            .iter()
+            .any(|c| c.from == from && c.to == to && (after..before).contains(&c.at))
+    }
+}
+
+fn is_word(words: &[Word], at: usize, text: &str) -> bool {
+    words
+        .get(at)
+        .is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+}

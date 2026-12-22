@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use mg_core::finding::FindingBuilder;
 use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, RulesConfig, Severity};
 
+use crate::outline::Outline;
+
 /// Facts gathered while walking through one migration file.
 #[derive(Debug, Default)]
 pub(crate) struct FileState {
@@ -14,8 +16,12 @@ pub(crate) struct FileState {
     /// Names are compared exactly: in PostgreSQL `"Users"` and `users` are two
     /// tables, and mixing them up could hide the loss of one.
     pub created: HashSet<String>,
-    /// Names that a table created in this file is renamed to.
-    pub replaced: HashSet<String>,
+    /// Tables dropped or renamed earlier in the file.
+    pub gone: HashSet<String>,
+    /// Data types of columns added earlier in the file, by table and column.
+    pub added: HashMap<(String, String), String>,
+    /// Procedures called earlier in the file.
+    pub called: HashSet<String>,
     /// Tables with a constraint validated earlier in the file.
     pub validated: HashSet<String>,
     /// Required columns added with a default earlier in the file, as table and
@@ -24,9 +30,7 @@ pub(crate) struct FileState {
     pub in_transaction: bool,
     /// Position of the current statement in the file.
     pub position: usize,
-    /// Triggers the file creates, as name and table, with the position of the
-    /// last statement that does so.
-    pub triggers: HashMap<(String, String), usize>,
+    pub outline: Outline,
 }
 
 impl FileState {
@@ -34,12 +38,9 @@ impl FileState {
         self.created.contains(table)
     }
 
-    /// Whether a later statement creates the trigger again. MySQL drops
-    /// triggers without naming the table.
-    pub fn trigger_returns(&self, trigger: &str, table: Option<&str>) -> bool {
-        self.triggers.iter().any(|((name, on), last)| {
-            name == trigger && table.is_none_or(|table| table == on) && *last > self.position
-        })
+    /// The table that is rebuilt by dropping `table` now.
+    pub fn rebuilt(&self, table: &str) -> Option<String> {
+        self.outline.rebuilt(table, self.position)
     }
 }
 
@@ -117,10 +118,11 @@ impl Scope<'_> {
     }
 
     pub fn drop_table(&self, table: &str) -> Vec<Finding> {
-        if self.file.is_new(table) {
+        let scratch = self.file.outline.is_scratch(table, self.file.position);
+        if self.file.is_new(table) || scratch {
             return Vec::new();
         }
-        if self.file.replaced.contains(table) {
+        if let Some(table) = self.file.rebuilt(table) {
             return vec![self
                 .finding(
                     "table-rebuild",
@@ -131,7 +133,8 @@ impl Scope<'_> {
                 .affected_objects(vec![format!("table:{table}")])
                 .title(format!("Rebuild of table {table}"))
                 .description(format!(
-                    "`{table}` is dropped and replaced by a table created in this migration."
+                    "`{table}` is replaced by a table created in this migration, and the old one is \
+                     dropped."
                 ))
                 .technical_explanation(
                     "Rows, indexes, triggers and foreign keys that are not copied to the new \
@@ -282,7 +285,27 @@ impl Scope<'_> {
         .build()
     }
 
+    /// Whether an object is only dropped to be created again, or is a helper
+    /// procedure of this file.
+    pub fn is_replaced(&self, kind: &str, name: &str, table: Option<&str>) -> bool {
+        let (outline, now) = (&self.file.outline, self.file.position);
+        match kind {
+            "TRIGGER" => outline.trigger_returns(name, table, now),
+            // Other databases let queries run between the two statements, and
+            // PostgreSQL has functions that share a name.
+            "INDEX" if !self.sqlite() => false,
+            "FUNCTION" | "PROCEDURE" => {
+                self.mysql()
+                    && (outline.returns(kind, name, now) || outline.exists(kind, name, now))
+            }
+            _ => outline.returns(kind, name, now),
+        }
+    }
+
     pub fn drop_index(&self, index: &str, concurrent: bool) -> Vec<Finding> {
+        if self.is_replaced("INDEX", index, None) {
+            return Vec::new();
+        }
         let blocking = self.postgres() && !concurrent;
         let mut findings = vec![self
             .finding(
@@ -331,7 +354,12 @@ impl Scope<'_> {
     pub fn missing_if_exists(&self, kind: &str, names: &str) -> Option<Finding> {
         // MySQL has no DROP INDEX IF EXISTS.
         let available = !(self.database == DatabaseKind::MySQL && kind == "INDEX");
-        if !self.config.require_if_exists || !available || self.file.is_new(names) {
+        if !self.config.require_if_exists
+            || !available
+            || self.file.is_new(names)
+            || self.file.rebuilt(names).is_some()
+            || self.is_replaced(kind, names, None)
+        {
             return None;
         }
         Some(
@@ -449,8 +477,40 @@ impl Scope<'_> {
         .build()
     }
 
+    /// Fills columns that this migration added, so no value is lost.
+    pub fn backfill(&self, table: &str) -> Finding {
+        self.finding(
+            "update-without-where",
+            Severity::Medium,
+            RiskCategory::Locking,
+            "sql-update.html",
+        )
+        .affected_objects(vec![format!("table:{table}")])
+        .title(format!("UPDATE of every row of {table}"))
+        .description(format!(
+            "The new columns are filled in every row of `{table}` at once."
+        ))
+        .technical_explanation(
+            "Every row is rewritten and locked in one transaction. Only columns added by this \
+             migration change, so no earlier value is lost.",
+        )
+        .operational_impact("High I/O, replication delay and table bloat.")
+        .production_impact("Writes to the table wait until the update is committed.")
+        .estimated_lock("Row locks on the whole table until commit")
+        .estimated_runtime("Proportional to table size")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative("Backfill in batches by primary key, outside the schema migration.")
+        .recommendation("Update in batches on large tables.")
+        .confidence(0.9)
+        .build()
+    }
+
     pub fn rename_object(&self, kind: &str, old: &str, new: &str) -> Option<Finding> {
-        if self.file.is_new(old) {
+        let moved = || {
+            let outline = &self.file.outline;
+            outline.moved_for_rebuild(old, new, self.file.position)
+        };
+        if self.file.is_new(old) || (kind == "TABLE" && moved()) {
             return None;
         }
         Some(
@@ -673,6 +733,7 @@ impl Scope<'_> {
 
     pub fn drop_constraint(&self, table: &str, name: &str, primary: bool) -> Finding {
         // PostgreSQL names primary keys `<table>_pkey` by default.
+        let copies = primary && self.mysql();
         let primary = primary || name.to_lowercase().ends_with("_pkey");
         self.finding(
             "drop-constraint",
@@ -693,10 +754,22 @@ impl Scope<'_> {
         } else {
             "Invalid rows written meanwhile prevent the constraint from being added again."
         })
-        .operational_impact("Short exclusive lock.")
+        .operational_impact(if copies {
+            "The table is copied, since its rows are stored in primary key order."
+        } else {
+            "Short exclusive lock."
+        })
         .production_impact("Invalid data can be stored without an error.")
-        .estimated_lock(self.brief_lock())
-        .estimated_runtime("Milliseconds")
+        .estimated_lock(if copies {
+            self.long_lock()
+        } else {
+            self.brief_lock()
+        })
+        .estimated_runtime(if copies {
+            "Proportional to table size"
+        } else {
+            "Milliseconds"
+        })
         .rollback_difficulty(RollbackDifficulty::Manual)
         .safer_alternative("Add the replacement constraint before dropping this one.")
         .recommendation("Confirm that the application does not rely on the constraint.")

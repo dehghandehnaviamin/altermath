@@ -4,6 +4,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- SQL that MySQL runs with `PREPARE` is analyzed, as in `SET @sql = IF(..., 'ALTER TABLE ...', 'SELECT 1')`.
+- MariaDB's `IF EXISTS` in `MODIFY` and `CHANGE`, `ALTER IGNORE TABLE` and `CREATE OR REPLACE INDEX` are understood, as are MySQL's `RENAME` without `TO` and columns with a character set.
+
+### Changed
+
+- `CALL` is reported as `unparsed-statement`, since the body of the procedure is not analyzed. It was passed over in silence.
+- `table-rebuild` needs a copy of the rows with `INSERT ... SELECT`. Without one the finding is `drop-table`, which is Critical.
+- `update-without-where` is Medium instead of High when it only fills columns added in the same file.
+- `alter-column-type` is Medium instead of High on MySQL when a column added in the same file keeps its type.
+
+### Fixed
+
+- Rebuilds that first rename the old table, or keep the rows in a temporary one, were reported as `drop-table` and `rename-table`.
+- `drop-index` on SQLite, `drop-view`, and `drop-object` for procedures on MySQL were reported for objects that the same file creates again.
+- `drop-constraint` was reported for a primary key that the same statement replaces.
+- A new `AUTO_INCREMENT` key on MySQL was reported as a risk of duplicates instead of a `table-rewrite`.
+
 ## [1.0.0-beta.3]
 
 ### Added

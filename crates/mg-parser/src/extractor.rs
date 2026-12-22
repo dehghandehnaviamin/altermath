@@ -2,6 +2,7 @@ use mg_core::DatabaseKind;
 use sqlparser::ast::Statement;
 
 use crate::dialect::parse_sql;
+use crate::prepared;
 use crate::splitter::{split_sql_statements, RawStatement};
 use crate::words::{scan_words, Literals};
 
@@ -18,6 +19,8 @@ pub struct ParsedStatement {
     pub parse_error: Option<String>,
     /// The statement adds a constraint with PostgreSQL's `NOT VALID`.
     pub not_valid: bool,
+    /// Only run under a condition that the migration checks itself.
+    pub conditional: bool,
     pub file: Option<String>,
     pub line: Option<usize>,
 }
@@ -25,7 +28,11 @@ pub struct ParsedStatement {
 /// Splits and parses `content`. Statements the parser rejects are kept with
 /// their text, so the caller can still judge them.
 pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatement> {
-    let mut statements: Vec<ParsedStatement> = split_sql_statements(content, kind)
+    let mut raw = split_sql_statements(content, kind);
+    if is_mysql(kind) {
+        raw = prepared::expand(raw);
+    }
+    let mut statements: Vec<ParsedStatement> = raw
         .into_iter()
         .flat_map(|raw| parse_raw(raw, kind))
         .collect();
@@ -35,14 +42,21 @@ pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatem
     statements
 }
 
+fn is_mysql(kind: DatabaseKind) -> bool {
+    matches!(kind, DatabaseKind::MySQL | DatabaseKind::MariaDB)
+}
+
 fn parse_raw(raw: RawStatement, kind: DatabaseKind) -> Vec<ParsedStatement> {
-    let line = raw.line;
+    let RawStatement {
+        line, conditional, ..
+    } = raw;
     let build = |sql: String, outcome: Outcome| ParsedStatement {
         index: 0,
         sql,
         statement: outcome.statement,
         parse_error: outcome.error,
         not_valid: outcome.not_valid,
+        conditional,
         file: None,
         line: Some(line),
     };
@@ -85,7 +99,19 @@ fn parse_one(sql: &str, kind: DatabaseKind) -> Outcome {
     };
 
     // Clauses the parser does not know but that do not change what is altered.
-    let mut rest = sql;
+    let simplified = if is_mysql(kind) {
+        simplify_mysql(sql)
+    } else {
+        None
+    };
+    if let Some(Ok(Some(statement))) = simplified.as_deref().map(parse) {
+        return Outcome {
+            statement: Some(statement),
+            error: None,
+            not_valid: false,
+        };
+    }
+    let mut rest = simplified.as_deref().unwrap_or(sql);
     let mut not_valid = false;
     loop {
         if let Some(stripped) = strip_not_valid(rest) {
@@ -110,6 +136,81 @@ fn parse_one(sql: &str, kind: DatabaseKind) -> Outcome {
         error: Some(error),
         not_valid,
     }
+}
+
+/// Rewrites MySQL and MariaDB syntax the parser does not know to a form it
+/// does. Returns `None` if there is nothing to rewrite.
+fn simplify_mysql(sql: &str) -> Option<String> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, text: &str| {
+        words
+            .get(i)
+            .is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+    };
+    // Byte ranges with their replacement, in order.
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    let mut remove = |first: usize, last: usize| {
+        edits.push((words[first].start, words[last].end, ""));
+    };
+
+    if is(0, "CREATE") && is(1, "OR") && is(2, "REPLACE") {
+        let index = if is(3, "UNIQUE") { 4 } else { 3 };
+        if is(index, "INDEX") {
+            remove(1, 2);
+        }
+    }
+    let ignore = is(0, "ALTER") && is(1, "IGNORE") && is(2, "TABLE");
+    if ignore {
+        // With a new unique key, IGNORE deletes the rows that are duplicates.
+        if (3..words.len()).any(|i| is(i, "UNIQUE") || is(i, "PRIMARY")) {
+            return None;
+        }
+        remove(1, 1);
+    }
+    if ignore || (is(0, "ALTER") && is(1, "TABLE")) {
+        let changes_column = (3..words.len()).any(|i| is(i, "MODIFY") || is(i, "CHANGE"));
+        for i in 2..words.len() {
+            // MODIFY [COLUMN] IF EXISTS c, ADD [COLUMN] IF NOT EXISTS c
+            if ["ADD", "CHANGE", "DROP", "MODIFY"].iter().any(|w| is(i, w)) {
+                let at = if is(i + 1, "COLUMN") { i + 2 } else { i + 1 };
+                if is(at, "IF") && is(at + 1, "EXISTS") {
+                    remove(at, at + 1);
+                } else if is(at, "IF") && is(at + 1, "NOT") && is(at + 2, "EXISTS") {
+                    remove(at, at + 2);
+                }
+            }
+            // MODIFY c TEXT CHARACTER SET x COLLATE y NOT NULL
+            if changes_column && i + 1 < words.len() {
+                if is(i, "COLLATE") || is(i, "CHARSET") {
+                    remove(i, i + 1);
+                } else if is(i, "CHARACTER") && is(i + 1, "SET") && i + 2 < words.len() {
+                    remove(i, i + 2);
+                }
+            }
+            // VARCHAR(20) BINARY, which chooses a collation
+            if is(i, "BINARY") && sql[..words[i].start].trim_end().ends_with(')') {
+                remove(i, i);
+            }
+        }
+        // ALTER TABLE a RENAME b
+        let last = words.len() - 1;
+        if is(last - 1, "RENAME") && last > 2 {
+            edits.push((words[last].start, words[last].start, "TO "));
+        }
+    }
+
+    if edits.is_empty() {
+        return None;
+    }
+    let mut simplified = String::with_capacity(sql.len());
+    let mut end = 0;
+    for (from, to, replacement) in edits {
+        simplified.push_str(&sql[end..from]);
+        simplified.push_str(replacement);
+        end = to;
+    }
+    simplified.push_str(&sql[end..]);
+    Some(simplified)
 }
 
 /// Removes a trailing `NOT VALID`.
@@ -239,6 +340,32 @@ mod tests {
         );
         assert_eq!(statements.len(), 1);
         assert!(statements[0].statement.is_some());
+    }
+
+    #[test]
+    fn understands_mysql_and_mariadb_variants() {
+        for sql in [
+            "ALTER TABLE a MODIFY IF EXISTS x VARCHAR(20) DEFAULT ''",
+            "ALTER TABLE a MODIFY COLUMN IF EXISTS x DATETIME AFTER y",
+            "ALTER TABLE a CHANGE COLUMN IF EXISTS x z VARCHAR(20)",
+            "ALTER TABLE a ADD COLUMN IF NOT EXISTS x DATETIME AFTER y",
+            "ALTER TABLE a MODIFY COLUMN x VARCHAR(20) BINARY",
+            "ALTER TABLE a MODIFY x VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+            "ALTER TABLE a MODIFY x VARCHAR(20) COLLATE utf8mb4_bin GENERATED ALWAYS AS (y) STORED",
+            "ALTER IGNORE TABLE a CHANGE x z INT UNSIGNED NOT NULL",
+            "ALTER TABLE a RENAME b",
+            "CREATE OR REPLACE INDEX i ON a (x)",
+            "CREATE OR REPLACE UNIQUE INDEX i ON a (x)",
+        ] {
+            let statements = extract_statements(sql, DatabaseKind::MariaDB);
+            assert_eq!(statements.len(), 1, "{sql}");
+            assert!(statements[0].statement.is_some(), "{sql}");
+            assert_eq!(statements[0].sql, sql);
+        }
+        let sql = "ALTER IGNORE TABLE a ADD UNIQUE (x)";
+        assert!(extract_statements(sql, DatabaseKind::MariaDB)[0]
+            .statement
+            .is_none());
     }
 
     #[test]
