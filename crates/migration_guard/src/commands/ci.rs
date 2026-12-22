@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use mg_core::text::escape_control;
 use mg_core::{AnalysisReport, Config, DeploymentRecommendation, Finding, Severity};
 use mg_engine::AnalysisPipeline;
 use mg_report::to_sarif;
@@ -35,7 +36,7 @@ pub fn run(config: &Config, paths: &[PathBuf], sarif_path: Option<&Path>) -> any
                 "  {} {} — {} [{}]",
                 finding.severity.as_str(),
                 finding.location().unwrap_or_default(),
-                finding.title,
+                escape_control(&finding.title),
                 finding.rule_id
             );
             if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {

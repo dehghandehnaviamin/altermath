@@ -78,24 +78,60 @@ fn unreadable_files_are_named_once_with_the_cause() {
     std::fs::write(dir.join("sql/2.sql"), b"SELECT '\xff';").unwrap();
 
     for (args, file) in [
-        (vec!["analyze", "missing.sql"], "missing.sql"),
-        (vec!["ci", "missing.sql"], "missing.sql"),
+        (vec!["analyze", "missing.sql"], Path::new("missing.sql")),
+        (vec!["ci", "missing.sql"], Path::new("missing.sql")),
         (
             vec!["-c", "missing.toml", "ci", "sql/1.sql"],
-            "missing.toml",
+            Path::new("missing.toml"),
         ),
-        (vec!["ci", "sql"], "2.sql"),
+        (vec!["ci", "sql"], &Path::new("sql").join("2.sql")),
     ] {
         let output = run(&dir, &args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
 
-        let message = stderr(&output);
-        let (start, cause) = message.trim_end().split_once(": cannot read ").unwrap();
-        assert_eq!(start, "error", "{message}");
-        let (path, cause) = cause.split_once(": ").unwrap();
-        assert!(path.ends_with(file), "{message}");
-        assert!(!cause.is_empty() && !cause.contains(": "), "{message}");
+        let cause = std::fs::read_to_string(dir.join(file)).unwrap_err();
+        assert_eq!(
+            stderr(&output),
+            format!("error: cannot read {}: {cause}\n", file.display())
+        );
     }
+}
+
+/// A line that starts with `::` is a command for GitHub Actions.
+fn assert_not_forged(dir: &Path, path: &str) {
+    for command in ["ci", "analyze", "risk"] {
+        let output = run(dir, &[command, path]);
+        let text = stdout(&output) + &stderr(&output);
+        assert!(text.contains(r"\n::error::forged\u{1b}[31m"), "{text}");
+        assert!(!text.contains("\n::error::forged"), "{text}");
+        assert!(!text.contains('\x1b'), "{text}");
+    }
+}
+
+#[test]
+fn names_in_sql_cannot_forge_log_lines() {
+    let dir = workdir("forged_sql");
+    write(&dir, "1.sql", "DROP TABLE \"a\n::error::forged\x1b[31m\";");
+    assert_not_forged(&dir, "1.sql");
+}
+
+/// Windows does not allow such file names.
+#[cfg(unix)]
+#[test]
+fn file_names_cannot_forge_log_lines() {
+    let dir = workdir("forged_file");
+    let name = "a\n::error::forged\x1b[31m.sql";
+
+    std::fs::create_dir(dir.join("unreadable")).unwrap();
+    std::fs::write(dir.join("unreadable").join(name), b"SELECT '\xff';").unwrap();
+    assert_not_forged(&dir, "unreadable");
+
+    std::fs::create_dir(dir.join("readable")).unwrap();
+    write(&dir.join("readable"), name, "DROP TABLE users;");
+    let output = run(&dir, &["ci", "readable"]);
+    assert!(!stdout(&output).contains("\n::error::forged"));
+    let output = run(&dir, &["analyze", "readable"]);
+    assert!(!stdout(&output).contains("\n::error::forged"));
 }
 
 #[test]

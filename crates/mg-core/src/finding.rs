@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::text::escape_control;
 use crate::types::{DatabaseKind, RiskCategory, RollbackDifficulty, Severity};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,10 +44,10 @@ impl Finding {
 
     /// Where the statement is, as `file:line`.
     pub fn location(&self) -> Option<String> {
-        let file = self.file.as_deref()?;
+        let file = escape_control(self.file.as_deref()?);
         Some(match self.line {
             Some(line) => format!("{file}:{line}"),
-            None => file.to_string(),
+            None => file,
         })
     }
 }

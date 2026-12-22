@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use mg_core::text::escape_control;
 use mg_core::{DatabaseKind, Error, Result};
 use walkdir::WalkDir;
 
@@ -61,7 +62,7 @@ pub fn load_migration(path: &Path, database: DatabaseKind) -> Result<MigrationIn
 pub fn load_migrations_from_dir(dir: &Path, database: DatabaseKind) -> Result<MigrationInput> {
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(dir) {
-        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+        let entry = entry.map_err(|e| Error::Other(escape_control(&e.to_string())))?;
         let is_sql = entry
             .path()
             .extension()

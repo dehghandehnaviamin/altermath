@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use mg_core::text::escape_control;
 use mg_core::Config;
 use mg_engine::AnalysisPipeline;
 
@@ -27,7 +28,11 @@ pub fn run(config: &Config, path: &Path) -> anyhow::Result<()> {
         println!("\nTop risks:");
     }
     for finding in findings.iter().take(5) {
-        println!("  [{}] {}", finding.severity.as_str(), finding.title);
+        println!(
+            "  [{}] {}",
+            finding.severity.as_str(),
+            escape_control(&finding.title)
+        );
     }
     Ok(())
 }
