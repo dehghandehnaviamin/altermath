@@ -452,7 +452,7 @@ fn tables_created_in_the_same_file_are_exempt() {
         found(
             PostgreSQL,
             "CREATE TABLE a (id INT);\n\
-             ALTER TABLE A ADD COLUMN x INT NOT NULL;\n\
+             ALTER TABLE a ADD COLUMN x INT NOT NULL;\n\
              CREATE INDEX i ON a (id);\n\
              ALTER TABLE a ADD CONSTRAINT c CHECK (id > 0);\n\
              UPDATE a SET x = 1;\n\
@@ -467,6 +467,14 @@ fn tables_created_in_the_same_file_are_exempt() {
              CREATE VIEW v AS SELECT 1; DROP VIEW v;"
         ),
         [""; 0]
+    );
+    // Two different tables in PostgreSQL.
+    assert_eq!(
+        found(
+            PostgreSQL,
+            "CREATE TABLE \"Users\" (id INT); DROP TABLE users;"
+        ),
+        ["drop-table CRITICAL"]
     );
     // The table may already exist and be in use.
     assert_eq!(

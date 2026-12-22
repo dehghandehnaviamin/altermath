@@ -422,7 +422,7 @@ impl Alter<'_> {
     fn set_not_null(&self, column: &str) -> Finding {
         let scope = self.scope;
         let table = &self.table;
-        let validated = scope.file.validated.contains(&crate::scope::key(table));
+        let validated = scope.file.validated.contains(table);
         scope
             .finding(
                 "set-not-null",

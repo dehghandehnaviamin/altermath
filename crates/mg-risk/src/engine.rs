@@ -6,7 +6,7 @@ use mg_parser::ParsedStatement;
 use sqlparser::ast::{AlterTableOperation, Statement};
 
 use crate::rules::{self, object_name};
-use crate::scope::{key, FileState, Scope};
+use crate::scope::{FileState, Scope};
 
 /// Applies every rule to a list of statements.
 pub struct RiskEngine {
@@ -74,7 +74,7 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
             if ["TYPE", "VIEW", "SEQUENCE", "DOMAIN"].contains(&kind)
                 && !contains_phrase(&upper, &["IF", "NOT", "EXISTS"])
             {
-                state.created.extend(words.get(2).map(|w| key(&w.text)));
+                state.created.extend(words.get(2).map(|w| w.text.clone()));
             }
         }
         Some("BEGIN") => state.in_transaction = true,
@@ -86,7 +86,7 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
         Some("ROLLBACK") if !upper.iter().any(|w| w == "TO") => state.in_transaction = false,
         Some("ALTER") => {
             if let Some(at) = upper.iter().position(|w| w == "VALIDATE") {
-                state.validated.insert(key(&words[at - 1].text));
+                state.validated.insert(words[at - 1].text.clone());
             }
         }
         _ => {}
@@ -97,7 +97,7 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
 fn created_table(parsed: &ParsedStatement) -> Option<String> {
     match &parsed.statement {
         Some(Statement::CreateTable(table)) if !table.if_not_exists => {
-            Some(key(&object_name(&table.name)))
+            Some(object_name(&table.name))
         }
         _ => None,
     }
@@ -115,12 +115,12 @@ fn replaced_tables(statements: &[ParsedStatement]) -> HashSet<String> {
         else {
             continue;
         };
-        if !created.contains(&key(&object_name(name))) {
+        if !created.contains(&object_name(name)) {
             continue;
         }
         for operation in operations {
             if let AlterTableOperation::RenameTable { table_name } = operation {
-                replaced.insert(key(&object_name(table_name)));
+                replaced.insert(object_name(table_name));
             }
         }
     }

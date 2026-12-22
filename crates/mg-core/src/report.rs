@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::finding::Finding;
@@ -15,7 +15,7 @@ pub struct AnalysisReport {
     pub schema_version: u32,
     /// migration_guard version that wrote the report.
     pub version: String,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
     pub database: DatabaseKind,
     pub source: String,
     pub migration_steps: Vec<MigrationStep>,
@@ -93,7 +93,7 @@ impl AnalysisReport {
         Self {
             schema_version: SCHEMA_VERSION,
             version: env!("CARGO_PKG_VERSION").to_string(),
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             database,
             source: source.into(),
             migration_steps: Vec::new(),

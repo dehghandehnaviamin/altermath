@@ -11,6 +11,8 @@ use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, RulesConf
 pub(crate) struct FileState {
     /// Tables, views, types and sequences created earlier in the file. Nothing
     /// uses them yet, so changing them is safe.
+    /// Names are compared exactly: in PostgreSQL `"Users"` and `users` are two
+    /// tables, and mixing them up could hide the loss of one.
     pub created: HashSet<String>,
     /// Names that a table created in this file is renamed to.
     pub replaced: HashSet<String>,
@@ -21,13 +23,8 @@ pub(crate) struct FileState {
 
 impl FileState {
     pub fn is_new(&self, table: &str) -> bool {
-        self.created.contains(&key(table))
+        self.created.contains(table)
     }
-}
-
-/// Case-insensitive form of a name, for comparisons.
-pub(crate) fn key(name: &str) -> String {
-    name.to_lowercase()
 }
 
 pub(crate) struct Scope<'a> {
@@ -107,7 +104,7 @@ impl Scope<'_> {
         if self.file.is_new(table) {
             return Vec::new();
         }
-        if self.file.replaced.contains(&key(table)) {
+        if self.file.replaced.contains(table) {
             return vec![self
                 .finding(
                     "table-rebuild",

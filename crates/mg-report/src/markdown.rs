@@ -14,7 +14,7 @@ fn write_markdown(md: &mut String, report: &AnalysisReport) -> std::fmt::Result 
     writeln!(
         md,
         "**Generated:** {}  \n**Source:** {}  \n**Database:** {}\n",
-        report.generated_at.format("%Y-%m-%d %H:%M:%S UTC"),
+        report.generated_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
         report.source,
         report.database.as_str()
     )?;
