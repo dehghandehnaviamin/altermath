@@ -6,10 +6,7 @@ pub fn run(config: &mg_core::Config, path: &std::path::Path) -> anyhow::Result<(
     let pipeline = AnalysisPipeline::new(config.clone());
     let report = pipeline.analyze(&input)?;
 
-    println!(
-        "Risk Score: {} / 100",
-        report.score.overall
-    );
+    println!("Risk Score: {} / 100", report.score.overall);
     println!("Deployment: {}", report.deployment_recommendation.as_str());
     println!(
         "Findings: {} ({} critical, {} high)",

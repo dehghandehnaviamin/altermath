@@ -1,5 +1,5 @@
-use mg_report::{render_terminal, to_json, to_markdown};
 use mg_html::render_html;
+use mg_report::{render_terminal, to_json, to_markdown};
 use mg_theme::ThemeName;
 
 use crate::cli::ReportFormat;

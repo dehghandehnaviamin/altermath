@@ -18,9 +18,7 @@ pub fn analyze_rollback(statements: &[ParsedStatement]) -> RollbackAnalysis {
     for parsed in statements {
         match &parsed.statement {
             Statement::Drop {
-                object_type,
-                names,
-                ..
+                object_type, names, ..
             } => {
                 if *object_type == sqlparser::ast::ObjectType::Table {
                     for name in names {
@@ -41,9 +39,7 @@ pub fn analyze_rollback(statements: &[ParsedStatement]) -> RollbackAnalysis {
                 }
             }
             Statement::AlterTable {
-                name,
-                operations,
-                ..
+                name, operations, ..
             } => {
                 let table = name
                     .0
@@ -52,10 +48,7 @@ pub fn analyze_rollback(statements: &[ParsedStatement]) -> RollbackAnalysis {
                     .collect::<Vec<_>>()
                     .join(".");
                 for op in operations {
-                    if matches!(
-                        op,
-                        sqlparser::ast::AlterTableOperation::DropColumn { .. }
-                    ) {
+                    if matches!(op, sqlparser::ast::AlterTableOperation::DropColumn { .. }) {
                         analysis.warnings.push(format!(
                             "DROP COLUMN on `{table}` is irreversible without backup"
                         ));

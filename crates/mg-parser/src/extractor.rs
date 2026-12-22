@@ -90,7 +90,10 @@ pub fn split_sql_statements(content: &str) -> Vec<String> {
         if !in_single_quote && !in_double_quote && c == '$' {
             if let Some(end) = content[i + 1..].find('$') {
                 let tag = &content[i + 1..i + 1 + end];
-                if tag.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') || tag.is_empty()
+                if tag
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    || tag.is_empty()
                 {
                     dollar_tag = Some(tag.to_string());
                     current.push('$');

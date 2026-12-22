@@ -1,11 +1,7 @@
 use mg_parser::extractor::ParsedStatement;
-use sqlparser::ast::{
-    ColumnDef, ColumnOption, ObjectName, Statement, TableConstraint,
-};
+use sqlparser::ast::{ColumnDef, ColumnOption, ObjectName, Statement, TableConstraint};
 
-use crate::model::{
-    Column, Constraint, ConstraintKind, IndexDef, Schema, Table, ViewDef,
-};
+use crate::model::{Column, Constraint, ConstraintKind, IndexDef, Schema, Table, ViewDef};
 
 pub fn build_schema_from_statements(statements: &[ParsedStatement]) -> Schema {
     let mut schema = Schema::default();
@@ -41,9 +37,7 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
             schema.tables.insert(table_name, table);
         }
         Statement::AlterTable {
-            name,
-            operations,
-            ..
+            name, operations, ..
         } => {
             let table_name = object_name_to_string(name);
             if let Some(table) = schema.tables.get_mut(&table_name) {
@@ -83,9 +77,7 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
             }
         }
         Statement::Drop {
-            object_type,
-            names,
-            ..
+            object_type, names, ..
         } => {
             if *object_type == sqlparser::ast::ObjectType::Table {
                 for name in names {
@@ -98,7 +90,9 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
                 .name
                 .as_ref()
                 .map(object_name_to_string)
-                .unwrap_or_else(|| format!("idx_{}", object_name_to_string(&create_index.table_name)));
+                .unwrap_or_else(|| {
+                    format!("idx_{}", object_name_to_string(&create_index.table_name))
+                });
             schema.indexes.insert(
                 idx_name.clone(),
                 IndexDef {
@@ -145,9 +139,7 @@ fn object_name_to_string(name: &ObjectName) -> String {
 fn expr_to_column_name(expr: &sqlparser::ast::Expr) -> Option<String> {
     match expr {
         sqlparser::ast::Expr::Identifier(ident) => Some(ident.value.clone()),
-        sqlparser::ast::Expr::CompoundIdentifier(idents) => {
-            Some(idents.last()?.value.clone())
-        }
+        sqlparser::ast::Expr::CompoundIdentifier(idents) => Some(idents.last()?.value.clone()),
         _ => None,
     }
 }

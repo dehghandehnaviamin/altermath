@@ -1,6 +1,4 @@
-use mg_core::{
-    DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity,
-};
+use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
 use mg_parser::ParsedStatement;
 use sqlparser::ast::{AlterTableOperation, Expr, ObjectName, ObjectType};
 
@@ -84,7 +82,9 @@ pub fn analyze_drop(
                         .migration_step(parsed.index)
                         .affected_objects(vec![format!("index:{obj}")])
                         .title(format!("DROP INDEX {obj}"))
-                        .description(format!("Removing index `{obj}` may degrade query performance."))
+                        .description(format!(
+                            "Removing index `{obj}` may degrade query performance."
+                        ))
                         .technical_explanation(
                             "Queries that relied on this index will use sequential scans.",
                         )
@@ -99,7 +99,9 @@ pub fn analyze_drop(
                         .recommendation(
                             "Verify query plans before and after. Keep rollback SQL ready.",
                         )
-                        .documentation_url("https://www.postgresql.org/docs/current/sql-dropindex.html")
+                        .documentation_url(
+                            "https://www.postgresql.org/docs/current/sql-dropindex.html",
+                        )
                         .confidence(0.9)
                         .probability(0.8)
                         .build(),
@@ -330,9 +332,10 @@ pub fn analyze_alter_table(
                 }
             }
             AlterTableOperation::AddColumn { column_def, .. } => {
-                let has_not_null = column_def.options.iter().any(|o| {
-                    matches!(o.option, sqlparser::ast::ColumnOption::NotNull)
-                });
+                let has_not_null = column_def
+                    .options
+                    .iter()
+                    .any(|o| matches!(o.option, sqlparser::ast::ColumnOption::NotNull));
                 let has_default = column_def
                     .options
                     .iter()
@@ -500,11 +503,7 @@ pub fn analyze_create_index(
             )
             .operational_impact("Table scan required for uniqueness validation.")
             .production_impact("Migration fails if duplicates exist.")
-            .estimated_lock(if concurrent {
-                "Light"
-            } else {
-                "Moderate"
-            })
+            .estimated_lock(if concurrent { "Light" } else { "Moderate" })
             .estimated_runtime("Proportional to table size")
             .rollback_difficulty(RollbackDifficulty::Automatic)
             .safer_alternative("Verify no duplicates first. Use CONCURRENTLY.")

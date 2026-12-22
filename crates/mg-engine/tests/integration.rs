@@ -12,7 +12,10 @@ fn detects_drop_column_as_critical() {
     let pipeline = AnalysisPipeline::new(mg_core::Config::default());
     let report = pipeline.analyze(&input).unwrap();
 
-    assert!(report.findings.iter().any(|f| f.severity == Severity::Critical));
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.severity == Severity::Critical));
     assert!(matches!(
         report.deployment_recommendation,
         DeploymentRecommendation::DoNotDeploy | DeploymentRecommendation::HighRisk

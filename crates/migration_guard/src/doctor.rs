@@ -1,11 +1,7 @@
 pub fn run() -> anyhow::Result<()> {
     println!("migration_guard doctor\n");
 
-    let checks = [
-        check_rust_version(),
-        check_config(),
-        check_parser(),
-    ];
+    let checks = [check_rust_version(), check_config(), check_parser()];
 
     let mut all_ok = true;
     for (name, ok, detail) in checks {
@@ -28,11 +24,7 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 fn check_rust_version() -> (&'static str, bool, String) {
-    (
-        "Rust toolchain",
-        true,
-        format!("rustc {}", rustc_version()),
-    )
+    ("Rust toolchain", true, format!("rustc {}", rustc_version()))
 }
 
 fn check_config() -> (&'static str, bool, String) {
@@ -40,7 +32,10 @@ fn check_config() -> (&'static str, bool, String) {
         Some(c) => (
             "Configuration",
             true,
-            format!("found migration_guard.toml (dialect: {})", c.database.dialect),
+            format!(
+                "found migration_guard.toml (dialect: {})",
+                c.database.dialect
+            ),
         ),
         None => (
             "Configuration",
@@ -51,10 +46,7 @@ fn check_config() -> (&'static str, bool, String) {
 }
 
 fn check_parser() -> (&'static str, bool, String) {
-    match mg_parser::dialect::parse_sql(
-        "SELECT 1;",
-        mg_core::DatabaseKind::PostgreSQL,
-    ) {
+    match mg_parser::dialect::parse_sql("SELECT 1;", mg_core::DatabaseKind::PostgreSQL) {
         Ok(_) => ("SQL parser", true, "PostgreSQL dialect OK".into()),
         Err(e) => ("SQL parser", false, e.to_string()),
     }

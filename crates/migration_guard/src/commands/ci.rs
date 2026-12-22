@@ -1,6 +1,6 @@
+use mg_core::Severity;
 use mg_engine::AnalysisPipeline;
 use mg_parser::{load_migration, load_migrations_from_dir};
-use mg_core::Severity;
 
 pub fn run(
     config: &mg_core::Config,
@@ -35,15 +35,13 @@ pub fn run(
             _ => Severity::High,
         };
 
-        let failed = report.findings.iter().any(|f| {
-            severity_rank(f.severity) >= severity_rank(threshold)
-        });
+        let failed = report
+            .findings
+            .iter()
+            .any(|f| severity_rank(f.severity) >= severity_rank(threshold));
 
         if failed || report.score.overall < config.ci.max_risk_score.unwrap_or(0) {
-            eprintln!(
-                "CI check failed: migration exceeds {} threshold",
-                fail_on
-            );
+            eprintln!("CI check failed: migration exceeds {} threshold", fail_on);
             return Ok(1);
         }
 

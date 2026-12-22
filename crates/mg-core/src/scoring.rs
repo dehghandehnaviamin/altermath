@@ -90,10 +90,11 @@ impl ScoringEngine {
         }
     }
 
-    pub fn deployment_recommendation(score: &RiskScore, findings: &[Finding]) -> DeploymentRecommendation {
-        let has_critical = findings
-            .iter()
-            .any(|f| f.severity == Severity::Critical);
+    pub fn deployment_recommendation(
+        score: &RiskScore,
+        findings: &[Finding],
+    ) -> DeploymentRecommendation {
+        let has_critical = findings.iter().any(|f| f.severity == Severity::Critical);
         let has_high = findings.iter().any(|f| f.severity == Severity::High);
 
         if has_critical || score.overall < 40 {

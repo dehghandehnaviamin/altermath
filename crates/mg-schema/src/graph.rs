@@ -17,11 +17,9 @@ impl SchemaGraph {
             for (col_name, _) in &table.columns {
                 let col_node = format!("column:{table_name}.{col_name}");
                 graph.nodes.insert(col_node.clone());
-                graph.edges.push((
-                    format!("table:{table_name}"),
-                    col_node,
-                    "has_column".into(),
-                ));
+                graph
+                    .edges
+                    .push((format!("table:{table_name}"), col_node, "has_column".into()));
             }
             for constraint in &table.constraints {
                 if let ConstraintKind::ForeignKey = constraint.kind {

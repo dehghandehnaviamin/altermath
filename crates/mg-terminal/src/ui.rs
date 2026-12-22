@@ -27,21 +27,19 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let decision = app.report.deployment_recommendation.as_str();
     let score = app.report.score.overall;
 
-    let header = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled("migration_guard", Style::default().fg(Color::Cyan).bold()),
-            Span::raw("  "),
-            Span::styled(
-                app.report.database.as_str(),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::raw("    "),
-            Span::styled(
-                format!("{decision} {score}"),
-                Style::default().fg(decision_color(&app.report.deployment_recommendation)),
-            ),
-        ]),
-    ])
+    let header = Paragraph::new(vec![Line::from(vec![
+        Span::styled("migration_guard", Style::default().fg(Color::Cyan).bold()),
+        Span::raw("  "),
+        Span::styled(
+            app.report.database.as_str(),
+            Style::default().fg(Color::DarkGray),
+        ),
+        Span::raw("    "),
+        Span::styled(
+            format!("{decision} {score}"),
+            Style::default().fg(decision_color(&app.report.deployment_recommendation)),
+        ),
+    ])])
     .block(
         Block::default()
             .borders(Borders::BOTTOM)
@@ -53,7 +51,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(22), Constraint::Min(30), Constraint::Length(40)])
+        .constraints([
+            Constraint::Length(22),
+            Constraint::Min(30),
+            Constraint::Length(40),
+        ])
         .split(area);
 
     draw_sidebar(frame, chunks[0], app);
@@ -174,7 +176,10 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw(&finding.estimated_lock),
             ]),
             Line::from(""),
-            Line::from(Span::styled("SQL", Style::default().fg(Color::DarkGray).bold())),
+            Line::from(Span::styled(
+                "SQL",
+                Style::default().fg(Color::DarkGray).bold(),
+            )),
             Line::from(Span::styled(
                 &finding.sql_statement,
                 Style::default().fg(Color::Green),
@@ -184,14 +189,12 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
         Text::from("Select a finding to view details.")
     };
 
-    let detail = Paragraph::new(content)
-        .wrap(Wrap { trim: true })
-        .block(
-            Block::default()
-                .title(" Details ")
-                .borders(Borders::NONE)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+    let detail = Paragraph::new(content).wrap(Wrap { trim: true }).block(
+        Block::default()
+            .title(" Details ")
+            .borders(Borders::NONE)
+            .border_style(Style::default().fg(Color::DarkGray)),
+    );
     frame.render_widget(detail, area);
 }
 

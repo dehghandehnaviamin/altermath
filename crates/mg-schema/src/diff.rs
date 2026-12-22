@@ -21,7 +21,10 @@ pub struct SchemaChange {
     pub after: Option<String>,
 }
 
-pub fn diff_schemas(before: &crate::model::Schema, after: &crate::model::Schema) -> Vec<SchemaChange> {
+pub fn diff_schemas(
+    before: &crate::model::Schema,
+    after: &crate::model::Schema,
+) -> Vec<SchemaChange> {
     let mut changes = Vec::new();
 
     for name in before.table_names() {

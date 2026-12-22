@@ -38,7 +38,10 @@ pub fn to_markdown(report: &AnalysisReport) -> Result<String> {
         md.push_str(&format!("**Category:** {}  \n", finding.category.as_str()));
         md.push_str(&format!("{}\n\n", finding.description));
         if !finding.recommendation.is_empty() {
-            md.push_str(&format!("**Recommendation:** {}\n\n", finding.recommendation));
+            md.push_str(&format!(
+                "**Recommendation:** {}\n\n",
+                finding.recommendation
+            ));
         }
         if !finding.sql_statement.is_empty() {
             md.push_str(&format!("```sql\n{}\n```\n\n", finding.sql_statement));

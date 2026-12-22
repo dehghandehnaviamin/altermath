@@ -1,12 +1,10 @@
-use mg_core::{
-    DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity,
-};
+use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
 use mg_parser::ParsedStatement;
 use sqlparser::ast::{ObjectName, Statement};
 
 use crate::rules::{
-    analyze_alter_table, analyze_create_index, analyze_delete, analyze_drop,
-    analyze_truncate, analyze_update,
+    analyze_alter_table, analyze_create_index, analyze_delete, analyze_drop, analyze_truncate,
+    analyze_update,
 };
 
 pub struct RiskEngine {
@@ -35,13 +33,10 @@ impl RiskEngine {
 
         match &parsed.statement {
             Statement::Drop {
-                object_type,
-                names,
-                ..
+                object_type, names, ..
             } => analyze_drop(parsed, object_type, names, self.database, &self.config),
             Statement::Truncate { table_names, .. } => {
-                let names: Vec<ObjectName> =
-                    table_names.iter().map(|t| t.name.clone()).collect();
+                let names: Vec<ObjectName> = table_names.iter().map(|t| t.name.clone()).collect();
                 analyze_truncate(parsed, &names, self.database, &self.config)
             }
             Statement::Delete(delete) => {
@@ -51,9 +46,7 @@ impl RiskEngine {
                 analyze_update(parsed, selection.as_ref(), self.database)
             }
             Statement::AlterTable {
-                name,
-                operations,
-                ..
+                name, operations, ..
             } => analyze_alter_table(parsed, name, operations, self.database),
             Statement::CreateIndex(create_index) => analyze_create_index(
                 parsed,

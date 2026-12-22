@@ -45,9 +45,7 @@ pub fn run(
             OutputFormat::Terminal => render_terminal(&report, config.output.color),
             OutputFormat::Json => to_json(&report)?,
             OutputFormat::Markdown => to_markdown(&report)?,
-            OutputFormat::Html => {
-                render_html(&report, ThemeName::from_str(&config.theme.name))?
-            }
+            OutputFormat::Html => render_html(&report, ThemeName::from_str(&config.theme.name))?,
             OutputFormat::Sarif => to_sarif(&report)?,
             OutputFormat::Csv => to_csv(&report)?,
         };
@@ -57,7 +55,10 @@ pub fn run(
     Ok(())
 }
 
-fn load_inputs(paths: &[PathBuf], database: mg_core::DatabaseKind) -> anyhow::Result<MigrationInput> {
+fn load_inputs(
+    paths: &[PathBuf],
+    database: mg_core::DatabaseKind,
+) -> anyhow::Result<MigrationInput> {
     if paths.len() == 1 {
         let path = &paths[0];
         if path.is_dir() {

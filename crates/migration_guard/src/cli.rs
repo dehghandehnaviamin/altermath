@@ -76,9 +76,7 @@ pub enum Commands {
     },
 
     /// Explain risks in a single migration file
-    Explain {
-        path: PathBuf,
-    },
+    Explain { path: PathBuf },
 
     /// CI mode — exit non-zero on configured risk threshold
     Ci {
@@ -91,9 +89,7 @@ pub enum Commands {
     Doctor,
 
     /// Quick risk summary for a migration file
-    Risk {
-        path: PathBuf,
-    },
+    Risk { path: PathBuf },
 }
 
 #[derive(Clone, ValueEnum)]

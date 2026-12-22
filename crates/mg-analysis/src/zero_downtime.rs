@@ -41,7 +41,8 @@ pub fn analyze_zero_downtime(
                 {
                     zd.canary_compatible = false;
                     zd.suggestions.push(
-                        "Use CREATE INDEX CONCURRENTLY for zero-downtime index creation".to_string(),
+                        "Use CREATE INDEX CONCURRENTLY for zero-downtime index creation"
+                            .to_string(),
                     );
                 }
             }

@@ -2,9 +2,7 @@ use mg_analysis::{
     analyze_compatibility, analyze_locks, analyze_rollback, analyze_zero_downtime,
     enrich_findings_with_locks, findings_from_rollback,
 };
-use mg_core::{
-    AnalysisReport, Config, MigrationStep, Result, ScoringEngine,
-};
+use mg_core::{AnalysisReport, Config, MigrationStep, Result, ScoringEngine};
 use mg_parser::MigrationInput;
 use mg_risk::RiskEngine;
 use mg_schema::{build_schema_from_statements, diff_schemas, SchemaChangeKind};

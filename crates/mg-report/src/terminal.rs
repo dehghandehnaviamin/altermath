@@ -24,7 +24,11 @@ fn render_colored(report: &AnalysisReport) -> String {
         "\n{BOLD}{CYAN}migration_guard{RESET}  {DIM}{}{RESET}\n",
         report.database.as_str()
     ));
-    out.push_str(&format!("{DIM}{}─{}─{RESET}\n", "─".repeat(20), "─".repeat(40)));
+    out.push_str(&format!(
+        "{DIM}{}─{}─{RESET}\n",
+        "─".repeat(20),
+        "─".repeat(40)
+    ));
 
     let decision_color = match report.deployment_recommendation {
         mg_core::DeploymentRecommendation::Safe => GREEN,
@@ -73,10 +77,7 @@ fn render_colored(report: &AnalysisReport) -> String {
         ));
         out.push_str(&format!("    {DIM}{}{RESET}\n", finding.description));
         if !finding.recommendation.is_empty() {
-            out.push_str(&format!(
-                "    {CYAN}→ {}{RESET}\n",
-                finding.recommendation
-            ));
+            out.push_str(&format!("    {CYAN}→ {}{RESET}\n", finding.recommendation));
         }
         if !finding.sql_statement.is_empty() {
             out.push_str(&format!(
@@ -108,7 +109,12 @@ fn render_plain(report: &AnalysisReport) -> String {
         report.score.overall
     ));
     for f in &report.findings {
-        out.push_str(&format!("[{}] {}\n  {}\n\n", f.severity.as_str(), f.title, f.description));
+        out.push_str(&format!(
+            "[{}] {}\n  {}\n\n",
+            f.severity.as_str(),
+            f.title,
+            f.description
+        ));
     }
     out
 }

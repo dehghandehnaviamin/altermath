@@ -1,9 +1,8 @@
 use mg_core::{AnalysisReport, Result};
 
 pub fn to_csv(report: &AnalysisReport) -> Result<String> {
-    let mut csv = String::from(
-        "severity,category,title,description,recommendation,confidence,probability\n",
-    );
+    let mut csv =
+        String::from("severity,category,title,description,recommendation,confidence,probability\n");
 
     for f in &report.findings {
         csv.push_str(&format!(
