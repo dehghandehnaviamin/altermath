@@ -60,16 +60,9 @@ fn load_inputs(
     paths: &[PathBuf],
     database: mg_core::DatabaseKind,
 ) -> anyhow::Result<MigrationInput> {
-    let mut statements = Vec::new();
-    let mut sources = Vec::new();
-    for path in paths {
-        let input = load_path(path, database)?;
-        sources.push(input.source);
-        statements.extend(input.statements);
-    }
-    Ok(MigrationInput {
-        database,
-        statements,
-        source: sources.join(", "),
-    })
+    let inputs = paths
+        .iter()
+        .map(|path| load_path(path, database))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(MigrationInput::merge(database, inputs))
 }

@@ -151,7 +151,10 @@ impl DeploymentRecommendation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+/// Ordered from easiest to hardest.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RollbackDifficulty {
     #[default]
@@ -159,17 +162,6 @@ pub enum RollbackDifficulty {
     Manual,
     Partial,
     Impossible,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum LockLevel {
-    #[default]
-    NoLock,
-    LightLock,
-    ModerateLock,
-    HeavyLock,
-    ExclusiveLock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

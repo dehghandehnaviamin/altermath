@@ -98,8 +98,15 @@ fn dialect_comes_from_config_unless_given_on_the_command_line() {
     let report = json(&dir, &["analyze", "m.sql", "--format", "json"]);
     assert_eq!(report["database"], "mysql");
 
-    let output = run(&dir, &["--dialect", "postgresql", "analyze", "m.sql"]);
-    assert!(!output.status.success());
+    let args = [
+        "--dialect",
+        "sqlite",
+        "analyze",
+        "m.sql",
+        "--format",
+        "json",
+    ];
+    assert_eq!(json(&dir, &args)["database"], "sqlite");
 }
 
 #[test]
@@ -197,7 +204,7 @@ fn ignored_rules_and_severity_overrides_apply() {
     write(
         &dir,
         "migration_guard.toml",
-        "[rules]\nignore_rules = [\"rollback-concern\", \"drop-without-if-exists\"]\n\
+        "[rules]\nignore_rules = [\"drop-without-if-exists\"]\n\
          [rules.severity_overrides]\ndrop-table = \"low\"\n",
     );
 
@@ -287,48 +294,20 @@ fn compare_counts_each_finding_once() {
 }
 
 #[test]
-fn every_finding_has_a_known_rule_id() {
-    let dir = workdir("rule_ids");
+fn a_statement_that_cannot_be_parsed_does_not_hide_the_others() {
+    let dir = workdir("unparsed");
     write(
         &dir,
-        "migration_guard.toml",
-        "[rules]\nrequire_concurrent_index = true\n",
-    );
-    write(
-        &dir,
-        "before.sql",
-        "CREATE TABLE gone (id INT);\n\
-         CREATE TABLE a (id INT, removed INT, typed INT, nullable INT);\n\
-         CREATE INDEX old_index ON a (id);",
-    );
-    write(
-        &dir,
-        "after.sql",
-        "CREATE TABLE a (id INT, typed TEXT, nullable INT NOT NULL, added INT);\n\
-         CREATE TABLE fresh (id INT);\n\
-         CREATE INDEX new_index ON a (id);\n\
-         CREATE UNIQUE INDEX CONCURRENTLY u ON a (id);\n\
-         DROP TABLE x;\nDROP INDEX i;\nTRUNCATE x;\nDELETE FROM x;\nUPDATE x SET a = 1;\n\
-         ALTER TABLE x DROP COLUMN a;\nALTER TABLE x ALTER COLUMN a TYPE TEXT;\n\
-         ALTER TABLE x ADD COLUMN b INT NOT NULL;\nALTER TABLE x RENAME COLUMN c TO d;",
+        "m.sql",
+        "DO $$ BEGIN PERFORM 1; END $$;\n\nDROP TABLE users;",
     );
 
-    let mut seen: Vec<String> = Vec::new();
-    let report = json(
-        &dir,
-        &["compare", "before.sql", "after.sql", "--format", "json"],
+    let report = json(&dir, &["analyze", "m.sql", "--format", "json"]);
+
+    assert_eq!(
+        rule_ids(&report),
+        ["unparsed-statement", "drop-table", "drop-without-if-exists"]
     );
-    seen.extend(rule_ids(&report).iter().map(|id| id.to_string()));
-
-    // Only reported when require_concurrent_index is off.
-    std::fs::remove_file(dir.join("migration_guard.toml")).unwrap();
-    write(&dir, "unique.sql", "CREATE UNIQUE INDEX u ON a (id);");
-    let report = json(&dir, &["analyze", "unique.sql", "--format", "json"]);
-    seen.extend(rule_ids(&report).iter().map(|id| id.to_string()));
-
-    seen.sort();
-    seen.dedup();
-    let mut known: Vec<&str> = mg_core::RULE_IDS.to_vec();
-    known.sort();
-    assert_eq!(seen, known);
+    assert_eq!(report["findings"][1]["file"], "m.sql");
+    assert_eq!(report["findings"][1]["line"], 3);
 }

@@ -14,7 +14,6 @@ mg-parser = { workspace = true }
 mg-schema = { workspace = true }
 mg-risk = { workspace = true }
 mg-analysis = { workspace = true }
-mg-advisor = { workspace = true }
 
 [dev-dependencies]
 mg-core = { workspace = true }

@@ -39,19 +39,22 @@ fn compare_detects_schema_changes() {
     let before = base.join("before.sql");
     let after = base.join("after.sql");
 
-    let before_content = std::fs::read_to_string(&before).unwrap();
-    let after_content = std::fs::read_to_string(&after).unwrap();
-    let (before_input, after_input) = mg_parser::migration::load_from_strings(
-        &before_content,
-        &after_content,
-        mg_core::DatabaseKind::PostgreSQL,
-    )
-    .unwrap();
+    let database = mg_core::DatabaseKind::PostgreSQL;
+    let before_input = load_migration(&before, database).unwrap();
+    let after_input = load_migration(&after, database).unwrap();
 
     let pipeline = AnalysisPipeline::new(mg_core::Config::default());
     let report = pipeline.compare(&before_input, &after_input).unwrap();
 
-    assert!(!report.findings.is_empty() || report.statistics.total_statements > 0);
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "diff-column-added",
+            "diff-column-removed",
+            "diff-index-added"
+        ]
+    );
 }
 
 #[test]
@@ -72,6 +75,25 @@ fn scoring_engine_reduces_score_for_critical() {
         .rollback_difficulty(RollbackDifficulty::Impossible)
         .build()];
 
-    let score = ScoringEngine::calculate(&findings);
+    let score = ScoringEngine::calculate(&findings, RollbackDifficulty::Impossible);
     assert!(score.overall < 70);
+}
+
+#[test]
+fn compare_names_statements_it_could_not_follow() {
+    use mg_parser::MigrationInput;
+
+    let database = mg_core::DatabaseKind::PostgreSQL;
+    let before = MigrationInput::from_sql("CREATE TABLE a (id INT)", database, "before.sql");
+    let after = MigrationInput::from_sql(
+        "CREATE TABLE a (id INT); ALTER TABLE a SPLIT id;",
+        database,
+        "after.sql",
+    );
+    let report = AnalysisPipeline::new(mg_core::Config::default())
+        .compare(&before, &after)
+        .unwrap();
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].rule_id, "unparsed-statement");
+    assert_eq!(report.findings[0].file.as_deref(), Some("after.sql"));
 }

@@ -1,16 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 use crate::finding::Finding;
-use crate::types::{DeploymentRecommendation, RiskLevel, Severity};
+use crate::types::{
+    DeploymentRecommendation, RiskCategory, RiskLevel, RollbackDifficulty, Severity,
+};
 
+/// Scores from 0 to 100. Higher is always safer.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RiskScore {
+    /// 100 minus the weight of every finding.
     pub overall: u32,
-    pub safety: u32,
+    /// `overall`, lowered further by findings that lock tables.
     pub deployment: u32,
+    /// How easily the migration can be undone.
     pub rollback: u32,
     pub performance: u32,
     pub complexity: u32,
+    /// Average confidence of the findings, from 0 to 1.
     pub confidence: f32,
     pub risk_level: RiskLevel,
     pub explanation: String,
@@ -19,74 +25,50 @@ pub struct RiskScore {
 pub struct ScoringEngine;
 
 impl ScoringEngine {
-    pub fn calculate(findings: &[Finding]) -> RiskScore {
-        let mut score = 100u32;
-        let mut rollback_penalty = 0u32;
-        let mut performance_penalty = 0u32;
-        let mut lock_penalty = 0u32;
-
-        for finding in findings {
-            score = score.saturating_sub(finding.severity.weight());
-
-            match finding.severity {
-                Severity::Critical => {
-                    rollback_penalty = rollback_penalty.saturating_add(30);
-                    lock_penalty = lock_penalty.saturating_add(20);
-                }
-                Severity::High => {
-                    rollback_penalty = rollback_penalty.saturating_add(15);
-                    lock_penalty = lock_penalty.saturating_add(10);
-                }
-                _ => {}
-            }
-
-            if finding.category == crate::types::RiskCategory::Performance {
-                performance_penalty = performance_penalty.saturating_add(10);
-            }
-            if finding.category == crate::types::RiskCategory::Locking {
-                lock_penalty = lock_penalty.saturating_add(15);
-            }
-        }
-
-        let safety = score;
-        let deployment = score.saturating_sub(lock_penalty / 2);
-        let rollback = 100u32.saturating_sub(rollback_penalty);
-        let performance = 100u32.saturating_sub(performance_penalty);
-        let complexity = 100u32.saturating_sub((findings.len() as u32).saturating_mul(3));
-
-        let avg_confidence = if findings.is_empty() {
-            1.0
-        } else {
-            findings.iter().map(|f| f.confidence).sum::<f32>() / findings.len() as f32
+    pub fn calculate(findings: &[Finding], rollback: RollbackDifficulty) -> RiskScore {
+        let count = findings.len() as u32;
+        let in_categories = |categories: &[RiskCategory]| {
+            findings
+                .iter()
+                .filter(|f| categories.contains(&f.category))
+                .count() as u32
         };
-
-        let risk_level = match score {
-            90..=100 => RiskLevel::Low,
-            70..=89 => RiskLevel::Moderate,
-            40..=69 => RiskLevel::High,
-            _ => RiskLevel::Critical,
-        };
-
-        let explanation = format!(
-            "Score starts at 100. Deducted {} points from {} findings. \
-             Rollback penalty: {}, lock penalty: {}, performance penalty: {}.",
-            100 - score,
-            findings.len(),
-            rollback_penalty,
-            lock_penalty,
-            performance_penalty
-        );
+        let deducted: u32 = findings.iter().map(|f| f.severity.weight()).sum();
+        let overall = 100u32.saturating_sub(deducted);
+        let locking = in_categories(&[RiskCategory::Locking, RiskCategory::Downtime]);
+        let slow = in_categories(&[RiskCategory::Performance]);
 
         RiskScore {
-            overall: score,
-            safety,
-            deployment,
-            rollback,
-            performance,
-            complexity,
-            confidence: avg_confidence,
-            risk_level,
-            explanation,
+            overall,
+            deployment: overall.saturating_sub(10 * locking),
+            rollback: match rollback {
+                RollbackDifficulty::Automatic => 100,
+                RollbackDifficulty::Manual => 70,
+                RollbackDifficulty::Partial => 40,
+                RollbackDifficulty::Impossible => 0,
+            },
+            performance: 100u32.saturating_sub(10 * slow),
+            complexity: 100u32.saturating_sub(3 * count),
+            confidence: if findings.is_empty() {
+                1.0
+            } else {
+                findings.iter().map(|f| f.confidence).sum::<f32>() / count as f32
+            },
+            risk_level: match overall {
+                90.. => RiskLevel::Low,
+                70..=89 => RiskLevel::Moderate,
+                40..=69 => RiskLevel::High,
+                _ => RiskLevel::Critical,
+            },
+            explanation: format!(
+                "Starts at 100 and loses {} for each critical finding, {} for high, {} for \
+                 medium, {} for low and {} for info. {count} finding(s) deduct {deducted}.",
+                Severity::Critical.weight(),
+                Severity::High.weight(),
+                Severity::Medium.weight(),
+                Severity::Low.weight(),
+                Severity::Info.weight(),
+            ),
         }
     }
 
@@ -124,27 +106,25 @@ impl ScoringEngine {
             .filter(|f| f.severity == Severity::High)
             .count();
 
+        let score = score.overall;
+        let total = findings.len();
         match recommendation {
-            DeploymentRecommendation::Safe => format!(
-                "Overall risk score is {} with no blocking issues. Migration appears safe for production deployment.",
-                score.overall
-            ),
+            DeploymentRecommendation::Safe => {
+                format!("Safety score {score}. No blocking issues were found.")
+            }
             DeploymentRecommendation::SafeWithCaution => format!(
-                "Risk score is {}. {} medium/low findings warrant monitoring during deployment.",
-                score.overall,
-                findings.len()
+                "Safety score {score}. Watch the {total} minor finding(s) during deployment."
             ),
-            DeploymentRecommendation::ManualReviewRequired => format!(
-                "Risk score is {}. {} high-severity and {} total findings require DBA review before deployment.",
-                score.overall, high, findings.len()
-            ),
+            DeploymentRecommendation::ManualReviewRequired => {
+                format!("Safety score {score}. {total} finding(s) need a review before deployment.")
+            }
             DeploymentRecommendation::HighRisk => format!(
-                "Risk score is {} with {} critical and {} high findings. Deploy only with explicit approval and rollback plan.",
-                score.overall, critical, high
+                "Safety score {score} with {high} high finding(s). Deploy only with explicit \
+                 approval and a rollback plan."
             ),
             DeploymentRecommendation::DoNotDeploy => format!(
-                "Risk score is {} with {} critical findings. This migration should not reach production without redesign.",
-                score.overall, critical
+                "Safety score {score} with {critical} critical and {high} high finding(s). \
+                 Redesign the migration before it reaches production."
             ),
         }
     }

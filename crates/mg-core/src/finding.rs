@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::types::{DatabaseKind, RiskCategory, RollbackDifficulty, Severity};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
-    pub id: Uuid,
-    /// Rule that produced the finding, see [`crate::RULE_IDS`].
+    /// Fingerprint that stays the same between runs, set by [`assign_ids`].
+    pub id: String,
+    /// Rule that produced the finding, see [`crate::RULES`].
     #[serde(default)]
     pub rule_id: String,
     pub severity: Severity,
@@ -14,6 +14,12 @@ pub struct Finding {
     pub database: DatabaseKind,
     pub sql_statement: String,
     pub migration_step: usize,
+    /// File the statement comes from.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// 1-based line where the statement starts.
+    #[serde(default)]
+    pub line: Option<usize>,
     pub affected_objects: Vec<String>,
     pub title: String,
     pub description: String,
@@ -163,7 +169,9 @@ impl FindingBuilder {
 
     pub fn build(self) -> Finding {
         Finding {
-            id: Uuid::new_v4(),
+            id: String::new(),
+            file: None,
+            line: None,
             rule_id: self.rule_id,
             severity: self.severity.unwrap_or(Severity::Info),
             category: self.category.unwrap_or(RiskCategory::Information),
@@ -185,5 +193,55 @@ impl FindingBuilder {
             confidence: self.confidence,
             probability: self.probability,
         }
+    }
+}
+
+/// Gives every finding an identifier derived from its content, so the same
+/// problem keeps its identity across runs and when lines move.
+pub fn assign_ids(findings: &mut [Finding]) {
+    let mut seen = std::collections::HashMap::new();
+    for finding in findings {
+        let key = [
+            finding.rule_id.as_str(),
+            finding.file.as_deref().unwrap_or_default(),
+            &finding.title,
+            &finding.sql_statement,
+        ]
+        .join("\0");
+        let hash = fnv1a(key.as_bytes());
+        let count = seen.entry(hash).or_insert(0);
+        *count += 1;
+        finding.id = match *count {
+            1 => format!("{hash:016x}"),
+            n => format!("{hash:016x}-{n}"),
+        };
+    }
+}
+
+/// 64-bit FNV-1a. The standard hasher is not guaranteed to be stable.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_stable_and_unique() {
+        let finding = || Finding::builder().rule_id("drop-table").title("t").build();
+        let mut first = vec![finding(), finding()];
+        let mut second = vec![finding()];
+        assign_ids(&mut first);
+        assign_ids(&mut second);
+        assert_eq!(first[0].id, second[0].id);
+        assert_ne!(first[0].id, first[1].id);
+    }
+
+    #[test]
+    fn fnv1a_matches_the_reference_value() {
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 }

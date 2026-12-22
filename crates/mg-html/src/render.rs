@@ -63,7 +63,6 @@ pre.sql {{ background: var(--bg); border: 1px solid var(--border); border-radius
 </div>
 <div class="grid">
   <div class="card"><div class="card-label">Risk Score</div><div class="card-value">{score}</div></div>
-  <div class="card"><div class="card-label">Safety</div><div class="card-value">{safety}</div></div>
   <div class="card"><div class="card-label">Rollback</div><div class="card-value">{rollback}</div></div>
   <div class="card"><div class="card-label">Confidence</div><div class="card-value">{confidence:.0}%</div></div>
   <div class="card"><div class="card-label">Findings</div><div class="card-value">{findings_count}</div></div>
@@ -94,7 +93,6 @@ pre.sql {{ background: var(--bg); border: 1px solid var(--border); border-radius
         decision = html_escape(report.deployment_recommendation.as_str()),
         reasoning = html_escape(&report.deployment_reasoning),
         score = report.score.overall,
-        safety = report.score.safety,
         rollback = report.score.rollback,
         confidence = report.score.confidence * 100.0,
         findings_count = report.findings.len(),

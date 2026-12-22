@@ -1,562 +1,739 @@
-use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
-use mg_parser::ParsedStatement;
-use sqlparser::ast::{AlterColumnOperation, AlterTableOperation, Expr, ObjectName, ObjectType};
+//! Rules that work on the syntax tree of a statement.
 
-pub fn analyze_drop(
-    parsed: &ParsedStatement,
+use mg_core::{Finding, RiskCategory, RollbackDifficulty, Severity};
+use mg_parser::ParsedStatement;
+use sqlparser::ast::{
+    AlterColumnOperation, AlterTableOperation, BinaryOperator, ColumnDef, ColumnOption, DataType,
+    Expr, FromTable, GeneratedAs, GeneratedExpressionMode, ObjectName, ObjectType, Statement,
+    TableConstraint, TableFactor, TableWithJoins, Value,
+};
+
+use crate::fallback;
+use crate::scope::{NewIndex, Scope};
+
+/// Functions that return a different value for every row, so a column default
+/// that uses them has to be written to each row.
+const VOLATILE_FUNCTIONS: &[&str] = &[
+    "clock_timestamp",
+    "gen_random_uuid",
+    "nextval",
+    "rand",
+    "random",
+    "timeofday",
+    "uuid",
+    "uuid_generate_v1",
+    "uuid_generate_v1mc",
+    "uuid_generate_v4",
+    "uuidv4",
+    "uuidv7",
+];
+
+pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
+    let Some(statement) = &parsed.statement else {
+        return fallback::analyze(scope, parsed);
+    };
+
+    match statement {
+        // Temporary tables are only visible to the current session.
+        Statement::Drop {
+            temporary: true, ..
+        } => Vec::new(),
+        Statement::Drop {
+            object_type,
+            names,
+            if_exists,
+            cascade,
+            ..
+        } => drop_objects(scope, object_type, names, *if_exists, *cascade, parsed),
+        Statement::Truncate { table_names, .. } => table_names
+            .iter()
+            .filter_map(|table| scope.truncate(&object_name(&table.name)))
+            .collect(),
+        Statement::Delete(delete) => {
+            let (FromTable::WithFromKeyword(from) | FromTable::WithoutKeyword(from)) = &delete.from;
+            let limited = delete.limit.is_some();
+            match unconditional_target(scope, from.first(), delete.selection.as_ref()) {
+                Some(table) if !limited => vec![scope.delete_all(&table)],
+                _ => Vec::new(),
+            }
+        }
+        Statement::Update {
+            table, selection, ..
+        } => unconditional_target(scope, Some(table), selection.as_ref())
+            .map(|table| scope.update_all(&table))
+            .into_iter()
+            .collect(),
+        Statement::CreateIndex(index) => scope.create_index(&NewIndex {
+            name: index
+                .name
+                .as_ref()
+                .map_or_else(|| "unnamed_index".to_string(), object_name),
+            table: object_name(&index.table_name),
+            unique: index.unique,
+            concurrent: index.concurrently,
+        }),
+        Statement::CreateTable(table) if table.or_replace => {
+            scope.drop_table(&object_name(&table.name))
+        }
+        Statement::CreateTable(_) => Vec::new(),
+        Statement::AlterTable {
+            name, operations, ..
+        } => {
+            let table = object_name(name);
+            if scope.file.is_new(&table) {
+                return Vec::new();
+            }
+            let context = Alter {
+                scope,
+                table,
+                not_valid: parsed.not_valid,
+            };
+            operations
+                .iter()
+                .flat_map(|operation| context.operation(operation))
+                .collect()
+        }
+        _ => fallback::analyze(scope, parsed),
+    }
+}
+
+pub(crate) fn object_name(name: &ObjectName) -> String {
+    name.0
+        .iter()
+        .map(|part| part.value.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn drop_objects(
+    scope: &Scope,
     object_type: &ObjectType,
     names: &[ObjectName],
     if_exists: bool,
-    database: DatabaseKind,
-    config: &mg_core::RulesConfig,
+    cascade: bool,
+    parsed: &ParsedStatement,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
-
-    let objects: Vec<String> = names
+    let names: Vec<String> = names
         .iter()
-        .map(|n| {
-            n.0.iter()
-                .map(|i| i.value.clone())
-                .collect::<Vec<_>>()
-                .join(".")
+        .map(object_name)
+        .filter(|name| !scope.file.is_new(name))
+        .collect();
+    let kind = object_type.to_string();
+    let concurrent = fallback::has_word(&parsed.sql, "CONCURRENTLY");
+
+    let mut findings: Vec<Finding> = names
+        .iter()
+        .flat_map(|name| match object_type {
+            ObjectType::Table => scope.drop_table(name),
+            ObjectType::Schema | ObjectType::Database => vec![scope.drop_schema(&kind, name)],
+            ObjectType::Index => scope.drop_index(name, concurrent),
+            ObjectType::View => vec![scope.drop_view(&kind, name, cascade)],
+            _ => vec![scope.drop_object(&kind, name, cascade)],
         })
         .collect();
 
-    match object_type {
-        ObjectType::Table => {
-            let severity = if config.disallow_drop_table {
-                Severity::Critical
-            } else {
-                Severity::High
-            };
-
-            for obj in &objects {
-                findings.push(
-                    Finding::builder()
-                        .rule_id("drop-table")
-                        .severity(severity)
-                        .category(RiskCategory::DataLoss)
-                        .database(database)
-                        .sql_statement(parsed.sql.clone())
-                        .migration_step(parsed.index)
-                        .affected_objects(vec![format!("table:{obj}")])
-                        .title(format!("DROP TABLE {obj}"))
-                        .description(format!(
-                            "Dropping table `{obj}` permanently removes all data and dependent objects."
-                        ))
-                        .technical_explanation(
-                            "DROP TABLE removes the table, its indexes, triggers, and rules. \
-                             CASCADE will also drop dependent views and foreign keys.",
-                        )
-                        .operational_impact(
-                            "Requires ACCESS EXCLUSIVE lock. Dependent queries will fail.",
-                        )
-                        .production_impact(
-                            "All application code referencing this table will fail immediately.",
-                        )
-                        .estimated_lock("Exclusive — brief metadata lock, instant if CASCADE")
-                        .estimated_runtime("Milliseconds for metadata; CASCADE may take longer")
-                        .rollback_difficulty(RollbackDifficulty::Impossible)
-                        .safer_alternative(format!(
-                            "1. Rename table to `{obj}_deprecated`\n\
-                             2. Deploy application to stop using it\n\
-                             3. Archive data to cold storage\n\
-                             4. Drop in a later release"
-                        ))
-                        .recommendation(
-                            "Archive the table first. Verify no application references remain.",
-                        )
-                        .documentation_url("https://www.postgresql.org/docs/current/sql-droptable.html")
-                        .confidence(0.98)
-                        .probability(1.0)
-                        .build(),
-                );
-            }
-        }
-        ObjectType::Index => {
-            for obj in &objects {
-                findings.push(
-                    Finding::builder()
-                        .rule_id("drop-index")
-                        .severity(Severity::Medium)
-                        .category(RiskCategory::Performance)
-                        .database(database)
-                        .sql_statement(parsed.sql.clone())
-                        .migration_step(parsed.index)
-                        .affected_objects(vec![format!("index:{obj}")])
-                        .title(format!("DROP INDEX {obj}"))
-                        .description(format!(
-                            "Removing index `{obj}` may degrade query performance."
-                        ))
-                        .technical_explanation(
-                            "Queries that relied on this index will use sequential scans.",
-                        )
-                        .operational_impact("Minimal lock during index drop.")
-                        .production_impact("Read queries may become significantly slower.")
-                        .estimated_lock("Light — SHARE UPDATE EXCLUSIVE")
-                        .estimated_runtime("Seconds")
-                        .rollback_difficulty(RollbackDifficulty::Manual)
-                        .safer_alternative(format!(
-                            "Recreate index: CREATE INDEX CONCURRENTLY {obj} ON ..."
-                        ))
-                        .recommendation(
-                            "Verify query plans before and after. Keep rollback SQL ready.",
-                        )
-                        .documentation_url(
-                            "https://www.postgresql.org/docs/current/sql-dropindex.html",
-                        )
-                        .confidence(0.9)
-                        .probability(0.8)
-                        .build(),
-                );
-            }
-        }
-        _ => {}
+    if !if_exists && !names.is_empty() {
+        findings.extend(scope.missing_if_exists(&kind, &names.join(", ")));
     }
-
-    // MySQL has no DROP INDEX IF EXISTS.
-    let if_exists_available =
-        !(database == DatabaseKind::MySQL && matches!(object_type, ObjectType::Index));
-    if config.require_if_exists && !if_exists && if_exists_available {
-        findings.push(
-            Finding::builder()
-                .rule_id("drop-without-if-exists")
-                .severity(Severity::Low)
-                .category(RiskCategory::Compatibility)
-                .database(database)
-                .sql_statement(parsed.sql.clone())
-                .migration_step(parsed.index)
-                .title(format!(
-                    "DROP {object_type} without IF EXISTS: {}",
-                    objects.join(", ")
-                ))
-                .description("The statement fails if the object has already been removed.")
-                .technical_explanation(
-                    "Without IF EXISTS a re-run or a drifted environment aborts the migration.",
-                )
-                .operational_impact("Migration may stop partway through.")
-                .production_impact("Deployment is interrupted if the object is missing.")
-                .rollback_difficulty(RollbackDifficulty::Automatic)
-                .safer_alternative(format!(
-                    "DROP {object_type} IF EXISTS {}",
-                    objects.join(", ")
-                ))
-                .recommendation("Add IF EXISTS so the migration can be re-run.")
-                .confidence(0.95)
-                .probability(0.2)
-                .build(),
-        );
-    }
-
     findings
 }
 
-pub fn analyze_truncate(
-    parsed: &ParsedStatement,
-    table_names: &[ObjectName],
-    database: DatabaseKind,
-    config: &mg_core::RulesConfig,
-) -> Vec<Finding> {
-    if !config.disallow_truncate {
-        return Vec::new();
-    }
-
-    table_names
-        .iter()
-        .map(|name| {
-            let table = name
-                .0
-                .iter()
-                .map(|i| i.value.clone())
-                .collect::<Vec<_>>()
-                .join(".");
-            Finding::builder()
-                .rule_id("truncate-table")
-                .severity(Severity::Critical)
-                .category(RiskCategory::DataLoss)
-                .database(database)
-                .sql_statement(parsed.sql.clone())
-                .migration_step(parsed.index)
-                .affected_objects(vec![format!("table:{table}")])
-                .title(format!("TRUNCATE TABLE {table}"))
-                .description(format!(
-                    "TRUNCATE removes all rows from `{table}` instantly and cannot be rolled back in most configurations."
-                ))
-                .technical_explanation(
-                    "TRUNCATE is DDL that deallocates data pages. It bypasses row-level triggers by default \
-                     and acquires ACCESS EXCLUSIVE lock.",
-                )
-                .operational_impact("Blocks all reads and writes on the table.")
-                .production_impact("Complete data loss for all rows in the table.")
-                .estimated_lock("Exclusive")
-                .estimated_runtime("Fast, but blocking")
-                .rollback_difficulty(RollbackDifficulty::Impossible)
-                .safer_alternative("Use batched DELETE with WHERE clause and verify row counts.")
-                .recommendation(
-                    "Never TRUNCATE production tables without explicit approval and backup.",
-                )
-                .documentation_url("https://www.postgresql.org/docs/current/sql-truncate.html")
-                .confidence(0.99)
-                .probability(1.0)
-                .build()
-        })
-        .collect()
+/// The table a DELETE or UPDATE changes, if no condition limits the rows.
+fn unconditional_target(
+    scope: &Scope,
+    target: Option<&TableWithJoins>,
+    condition: Option<&Expr>,
+) -> Option<String> {
+    let target = target?;
+    let limited = condition.is_some_and(|expr| !always_true(expr)) || !target.joins.is_empty();
+    let table = match &target.relation {
+        TableFactor::Table { name, .. } => object_name(name),
+        other => other.to_string(),
+    };
+    (!limited && !scope.file.is_new(&table)).then_some(table)
 }
 
-pub fn analyze_delete(
-    parsed: &ParsedStatement,
-    selection: Option<&Expr>,
-    database: DatabaseKind,
-) -> Vec<Finding> {
-    if selection.is_some() {
-        return Vec::new();
+fn always_true(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Boolean(value)) => *value,
+        Expr::Value(Value::Number(number, _)) => number != "0",
+        Expr::Nested(inner) => always_true(inner),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => matches!(**left, Expr::Value(_)) && left == right,
+        _ => false,
     }
-
-    vec![Finding::builder()
-        .rule_id("delete-without-where")
-        .severity(Severity::Critical)
-        .category(RiskCategory::DataLoss)
-        .database(database)
-        .sql_statement(parsed.sql.clone())
-        .migration_step(parsed.index)
-        .title("DELETE without WHERE clause")
-        .description("Unqualified DELETE removes all rows from the target table.")
-        .technical_explanation(
-            "DELETE without WHERE affects every row. On large tables this causes long transactions \
-             and replication lag.",
-        )
-        .operational_impact("Long-running transaction, WAL bloat, replication delay.")
-        .production_impact("All data in the target table will be deleted.")
-        .estimated_lock("Row-level locks on all rows")
-        .estimated_runtime("Proportional to table size")
-        .rollback_difficulty(RollbackDifficulty::Partial)
-        .safer_alternative("Add a WHERE clause. Use batched deletes for large tables.")
-        .recommendation("Always include a WHERE clause. Test on a staging copy first.")
-        .documentation_url("https://www.postgresql.org/docs/current/sql-delete.html")
-        .confidence(0.99)
-        .probability(1.0)
-        .build()]
 }
 
-pub fn analyze_update(
-    parsed: &ParsedStatement,
-    selection: Option<&Expr>,
-    database: DatabaseKind,
-) -> Vec<Finding> {
-    if selection.is_some() {
-        return Vec::new();
-    }
-
-    vec![Finding::builder()
-        .rule_id("update-without-where")
-        .severity(Severity::High)
-        .category(RiskCategory::DataLoss)
-        .database(database)
-        .sql_statement(parsed.sql.clone())
-        .migration_step(parsed.index)
-        .title("UPDATE without WHERE clause")
-        .description("Unqualified UPDATE modifies every row in the target table.")
-        .technical_explanation(
-            "Mass UPDATE can trigger table bloat, index updates, and long-running locks.",
-        )
-        .operational_impact("High IO, replication lag, autovacuum pressure.")
-        .production_impact(
-            "All rows will be modified, potentially breaking application invariants.",
-        )
-        .estimated_lock("Row-level locks on all rows")
-        .estimated_runtime("Proportional to table size")
-        .rollback_difficulty(RollbackDifficulty::Partial)
-        .safer_alternative("Add WHERE clause. Batch updates in chunks with LIMIT.")
-        .recommendation("Scope updates with WHERE. Run during maintenance window for large tables.")
-        .documentation_url("https://www.postgresql.org/docs/current/sql-update.html")
-        .confidence(0.95)
-        .probability(0.9)
-        .build()]
+struct Alter<'a> {
+    scope: &'a Scope<'a>,
+    table: String,
+    not_valid: bool,
 }
 
-pub fn analyze_alter_table(
-    parsed: &ParsedStatement,
-    name: &ObjectName,
-    operations: &[AlterTableOperation],
-    database: DatabaseKind,
-) -> Vec<Finding> {
-    let table = name
-        .0
-        .iter()
-        .map(|i| i.value.clone())
-        .collect::<Vec<_>>()
-        .join(".");
+impl Alter<'_> {
+    fn operation(&self, operation: &AlterTableOperation) -> Vec<Finding> {
+        use AlterTableOperation as Op;
 
-    let mut findings = Vec::new();
-
-    for op in operations {
-        match op {
-            AlterTableOperation::DropColumn { column_name, .. } => {
-                findings.push(
-                    Finding::builder()
-                        .rule_id("drop-column")
-                        .severity(Severity::Critical)
-                        .category(RiskCategory::DataLoss)
-                        .database(database)
-                        .sql_statement(parsed.sql.clone())
-                        .migration_step(parsed.index)
-                        .affected_objects(vec![
-                            format!("table:{table}"),
-                            format!("column:{table}.{}", column_name.value),
-                        ])
-                        .title(format!("DROP COLUMN {}.{}", table, column_name.value))
-                        .description(format!(
-                            "Removing column `{}` from `{}` permanently destroys stored data.",
-                            column_name.value, table
-                        ))
-                        .technical_explanation(
-                            "DROP COLUMN is irreversible without backup. May trigger full table rewrite.",
-                        )
-                        .operational_impact("ACCESS EXCLUSIVE lock during rewrite.")
-                        .production_impact("Clients using this column will error.")
-                        .estimated_lock("Heavy to Exclusive")
-                        .estimated_runtime("Depends on table size")
-                        .rollback_difficulty(RollbackDifficulty::Impossible)
-                        .safer_alternative(
-                            "Deprecate column in application, deploy, verify unused, remove later.",
-                        )
-                        .recommendation("Follow expand/contract migration pattern.")
-                        .documentation_url("https://www.postgresql.org/docs/current/ddl-alter.html")
-                        .confidence(0.96)
-                        .probability(1.0)
-                        .build(),
-                );
-            }
-            AlterTableOperation::AlterColumn {
-                column_name,
-                op: AlterColumnOperation::SetDataType { data_type, .. },
-            } => {
-                findings.push(
-                    Finding::builder()
-                        .rule_id("alter-column-type")
-                        .severity(Severity::High)
-                        .category(RiskCategory::Breaking)
-                        .database(database)
-                        .sql_statement(parsed.sql.clone())
-                        .migration_step(parsed.index)
-                        .affected_objects(vec![format!("column:{table}.{}", column_name.value)])
-                        .title(format!(
-                            "ALTER COLUMN type on {}.{}",
-                            table, column_name.value
-                        ))
-                        .description(format!(
-                            "Changing column type to {} may fail or cause data truncation.",
-                            data_type
-                        ))
-                        .technical_explanation(
-                            "Type changes may require table rewrite and cast existing values. \
-                                 Incompatible casts will fail the migration.",
-                        )
-                        .operational_impact("Table rewrite with ACCESS EXCLUSIVE lock.")
-                        .production_impact(
-                            "Application may receive different types. Existing data may be lost.",
-                        )
-                        .estimated_lock("Exclusive during rewrite")
-                        .estimated_runtime("Proportional to table size")
-                        .rollback_difficulty(RollbackDifficulty::Manual)
-                        .safer_alternative(
-                            "Add new column, backfill, dual-write, switch reads, drop old column.",
-                        )
-                        .recommendation("Test cast behavior on production-sized data in staging.")
-                        .documentation_url(
-                            "https://www.postgresql.org/docs/current/sql-altertable.html",
-                        )
-                        .confidence(0.88)
-                        .probability(0.7)
-                        .build(),
-                );
-            }
-            AlterTableOperation::AddColumn { column_def, .. } => {
-                let has_not_null = column_def
-                    .options
-                    .iter()
-                    .any(|o| matches!(o.option, sqlparser::ast::ColumnOption::NotNull));
-                let has_default = column_def
-                    .options
-                    .iter()
-                    .any(|o| matches!(o.option, sqlparser::ast::ColumnOption::Default(_)));
-
-                if has_not_null && !has_default {
-                    findings.push(
-                        Finding::builder()
-                            .rule_id("add-not-null-column")
-                            .severity(Severity::High)
-                            .category(RiskCategory::Integrity)
-                            .database(database)
-                            .sql_statement(parsed.sql.clone())
-                            .migration_step(parsed.index)
-                            .affected_objects(vec![format!(
-                                "column:{table}.{}",
-                                column_def.name.value
-                            )])
-                            .title(format!("ADD NOT NULL column without default on {table}"))
-                            .description(
-                                "Adding a NOT NULL column without a DEFAULT requires a full table scan \
-                                 and will fail if rows exist.",
-                            )
-                            .technical_explanation(
-                                "PostgreSQL must verify all existing rows satisfy NOT NULL. \
-                                 Without DEFAULT, existing rows have NULL.",
-                            )
-                            .operational_impact("Full table scan and rewrite.")
-                            .production_impact("Migration will fail on non-empty tables.")
-                            .estimated_lock("Exclusive during validation")
-                            .estimated_runtime("Proportional to row count")
-                            .rollback_difficulty(RollbackDifficulty::Automatic)
-                            .safer_alternative(
-                                "1. ADD COLUMN nullable\n2. Backfill values\n3. SET NOT NULL in follow-up",
-                            )
-                            .recommendation(
-                                "Add nullable first, backfill, then add NOT NULL constraint.",
-                            )
-                            .documentation_url(
-                                "https://www.postgresql.org/docs/current/ddl-alter.html",
-                            )
-                            .confidence(0.92)
-                            .probability(0.85)
-                            .build(),
-                    );
-                }
-            }
-            AlterTableOperation::RenameColumn {
+        let scope = self.scope;
+        match operation {
+            Op::AddColumn { column_def, .. } => self.add_column(column_def),
+            Op::DropColumn { column_name, .. } => vec![self.drop_column(&column_name.value)],
+            Op::RenameColumn {
                 old_column_name,
                 new_column_name,
+            } => vec![self.rename_column(&old_column_name.value, &new_column_name.value)],
+            Op::RenameTable { table_name } => scope
+                .rename_object("TABLE", &self.table, &object_name(table_name))
+                .into_iter()
+                .collect(),
+            Op::AlterColumn { column_name, op } => self.alter_column(&column_name.value, op),
+            Op::ModifyColumn {
+                col_name,
+                data_type,
+                ..
+            } => self.redefine_column("MODIFY COLUMN", &col_name.value, data_type),
+            Op::ChangeColumn {
+                old_name,
+                new_name,
+                data_type,
+                ..
             } => {
-                findings.push(
-                    Finding::builder()
-                        .rule_id("rename-column")
-                        .severity(Severity::High)
-                        .category(RiskCategory::Breaking)
-                        .database(database)
-                        .sql_statement(parsed.sql.clone())
-                        .migration_step(parsed.index)
-                        .affected_objects(vec![format!(
-                            "column:{table}.{}",
-                            old_column_name.value
-                        )])
-                        .title(format!(
-                            "RENAME COLUMN {}.{} to {}",
-                            table, old_column_name.value, new_column_name.value
-                        ))
-                        .description("Column rename is a breaking change for application code.")
-                        .technical_explanation(
-                            "RENAME COLUMN is metadata-only but breaks any query referencing the old name.",
-                        )
-                        .operational_impact("Brief ACCESS EXCLUSIVE lock.")
-                        .production_impact(
-                            "Deploy order matters: application must be updated before or simultaneously.",
-                        )
-                        .estimated_lock("Exclusive — brief")
-                        .estimated_runtime("Milliseconds")
-                        .rollback_difficulty(RollbackDifficulty::Manual)
-                        .safer_alternative(
-                            "Add new column, dual-write, migrate reads, drop old column.",
-                        )
-                        .recommendation("Coordinate application deployment with schema change.")
-                        .documentation_url(
-                            "https://www.postgresql.org/docs/current/sql-altertable.html",
-                        )
-                        .confidence(0.9)
-                        .probability(0.95)
-                        .build(),
-                );
+                let mut findings =
+                    self.redefine_column("CHANGE COLUMN", &old_name.value, data_type);
+                if scope.mysql() && !old_name.value.eq_ignore_ascii_case(&new_name.value) {
+                    findings.push(self.rename_column(&old_name.value, &new_name.value));
+                }
+                findings
             }
-            _ => {}
+            Op::AddConstraint(constraint) => self.add_constraint(constraint),
+            Op::DropConstraint { name, .. } if !scope.sqlite() => {
+                vec![scope.drop_constraint(&self.table, &name.value, false)]
+            }
+            Op::DropPrimaryKey if !scope.sqlite() => {
+                vec![scope.drop_constraint(&self.table, "PRIMARY KEY", true)]
+            }
+            Op::DropConstraint { .. } | Op::DropPrimaryKey => {
+                vec![self.unsupported("DROP CONSTRAINT")]
+            }
+            Op::DropPartitions { .. } => vec![scope.drop_partition(&self.table)],
+            Op::AttachPartition { .. } => vec![scope.partition_change(&self.table, "ATTACH")],
+            Op::DetachPartition { .. } => vec![scope.partition_change(&self.table, "DETACH")],
+            _ => Vec::new(),
         }
     }
 
-    findings
-}
+    fn add_column(&self, definition: &ColumnDef) -> Vec<Finding> {
+        let scope = self.scope;
+        let column = &definition.name.value;
+        let traits = ColumnTraits::of(definition);
+        let mut findings = Vec::new();
 
-pub fn analyze_create_index(
-    parsed: &ParsedStatement,
-    name: Option<&ObjectName>,
-    table_name: &ObjectName,
-    unique: bool,
-    concurrent: bool,
-    database: DatabaseKind,
-    config: &mg_core::RulesConfig,
-) -> Vec<Finding> {
-    let table = table_name
-        .0
-        .iter()
-        .map(|i| i.value.clone())
-        .collect::<Vec<_>>()
-        .join(".");
+        if scope.sqlite() {
+            if traits.unique || traits.primary {
+                findings.push(self.unsupported("ADD COLUMN with UNIQUE or PRIMARY KEY"));
+            }
+            if traits.stored {
+                findings.push(self.unsupported("ADD COLUMN with a STORED generated value"));
+            }
+            if traits.default.is_some_and(|expr| !is_constant(expr)) {
+                findings.push(self.unsupported("ADD COLUMN with a default that is not constant"));
+            }
+        } else {
+            let computed = traits.stored || traits.default.is_some_and(is_volatile);
+            if computed || (scope.postgres() && traits.numbered) {
+                findings.push(scope.rewrite(
+                    &self.table,
+                    &format!("ADD COLUMN {column}"),
+                    "1. Add the column as nullable without a default\n\
+                     2. Set the default for new rows\n\
+                     3. Backfill existing rows in batches",
+                ));
+            }
+            if traits.primary {
+                findings.push(scope.unique_constraint(&self.table, "PRIMARY KEY"));
+            } else if traits.unique {
+                findings.push(scope.unique_constraint(&self.table, "UNIQUE constraint"));
+            }
+            if traits.check {
+                findings.push(self.check_constraint());
+            }
+            // MySQL parses inline REFERENCES but ignores it.
+            if traits.foreign_key && scope.postgres() {
+                findings.push(self.foreign_key());
+            }
+        }
 
-    let idx_name = name
-        .map(|n| {
-            n.0.iter()
-                .map(|i| i.value.clone())
-                .collect::<Vec<_>>()
-                .join(".")
-        })
-        .unwrap_or_else(|| "unnamed_index".into());
+        let filled = traits.default.is_some() || traits.numbered || traits.generated;
+        if traits.required && !filled {
+            findings.push(self.required_column(column));
+        }
+        findings
+    }
 
-    if database == DatabaseKind::PostgreSQL && config.require_concurrent_index && !concurrent {
-        return vec![Finding::builder()
-            .rule_id("create-index-not-concurrent")
-            .severity(Severity::Medium)
-            .category(RiskCategory::Locking)
-            .database(database)
-            .sql_statement(parsed.sql.clone())
-            .migration_step(parsed.index)
-            .affected_objects(vec![format!("index:{idx_name}"), format!("table:{table}")])
-            .title(format!("CREATE INDEX without CONCURRENTLY on {table}"))
-            .description(
-                "Non-concurrent index creation blocks writes on the table for the entire build duration.",
+    fn required_column(&self, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        let implicit_default = scope.mysql();
+        scope
+            .finding(
+                "add-not-null-column",
+                if implicit_default {
+                    Severity::Low
+                } else {
+                    Severity::High
+                },
+                RiskCategory::Integrity,
+                "ddl-alter.html#DDL-ALTER-ADDING-A-COLUMN",
             )
+            .affected_objects(self.column_objects(column))
+            .title(format!("ADD COLUMN {column} NOT NULL without DEFAULT"))
+            .description(if implicit_default {
+                format!(
+                    "Existing rows of `{table}` get the implicit default of the type, such as 0 \
+                     or an empty string."
+                )
+            } else {
+                format!("The migration fails if `{table}` contains any row.")
+            })
             .technical_explanation(
-                "Standard CREATE INDEX acquires SHARE lock, blocking INSERT/UPDATE/DELETE.",
+                "Existing rows need a value for the new column and none is given. Application \
+                 versions that do not know the column also fail to insert rows.",
             )
-            .operational_impact("Write queries queue until index build completes.")
-            .production_impact("Application write latency spikes or timeouts.")
-            .estimated_lock("Moderate to Heavy — SHARE")
+            .operational_impact(if implicit_default {
+                "None beyond the ALTER itself."
+            } else {
+                "The migration aborts on tables with data."
+            })
+            .production_impact("Inserts from the previous application version are rejected.")
+            .estimated_lock(scope.brief_lock())
+            .estimated_runtime("Short")
+            .rollback_difficulty(RollbackDifficulty::Manual)
+            .safer_alternative(format!(
+                "1. ALTER TABLE {table} ADD COLUMN {column} ... NULL, or with a DEFAULT\n\
+                 2. Backfill existing rows in batches\n\
+                 3. Make the column NOT NULL in a later migration"
+            ))
+            .recommendation("Add the column with a default, or as nullable first.")
+            .confidence(0.92)
+            .probability(0.85)
+            .build()
+    }
+
+    fn drop_column(&self, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "drop-column",
+                Severity::Critical,
+                RiskCategory::DataLoss,
+                "ddl-alter.html#DDL-ALTER-REMOVING-A-COLUMN",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("DROP COLUMN {table}.{column}"))
+            .description(format!(
+                "Dropping `{table}.{column}` permanently removes the data in the column."
+            ))
+            .technical_explanation(if scope.postgres() {
+                "PostgreSQL only marks the column as dropped, so the statement is fast, but the \
+                 values can no longer be read. Indexes and constraints on the column go too."
+            } else {
+                "The values are removed, and depending on the version the table is rebuilt."
+            })
+            .operational_impact("Waits for, and then blocks, other queries on the table.")
+            .production_impact("Application code that still uses the column fails immediately.")
+            .estimated_lock(if scope.postgres() {
+                scope.brief_lock()
+            } else {
+                scope.long_lock()
+            })
+            .estimated_runtime(if scope.postgres() {
+                "Milliseconds"
+            } else {
+                "Up to proportional to table size"
+            })
+            .rollback_difficulty(RollbackDifficulty::Impossible)
+            .safer_alternative(
+                "1. Stop using the column in application code and deploy\n\
+                 2. Archive the values\n\
+                 3. Drop the column in a later release",
+            )
+            .recommendation("Drop the column only after no deployed version uses it.")
+            .confidence(0.98)
+            .probability(1.0)
+            .build()
+    }
+
+    fn rename_column(&self, old: &str, new: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "rename-column",
+                Severity::High,
+                RiskCategory::Breaking,
+                "sql-altertable.html",
+            )
+            .affected_objects(self.column_objects(old))
+            .title(format!("RENAME COLUMN {table}.{old} to {new}"))
+            .description(format!(
+                "Queries that use `{old}` fail as soon as the migration runs."
+            ))
+            .technical_explanation(
+                "The rename itself is fast, but old and new application versions cannot both \
+                 work with the same schema.",
+            )
+            .operational_impact("Short exclusive lock.")
+            .production_impact("Errors until every application instance uses the new name.")
+            .estimated_lock(scope.brief_lock())
+            .estimated_runtime("Milliseconds")
+            .rollback_difficulty(RollbackDifficulty::Manual)
+            .safer_alternative(format!(
+                "1. Add `{new}` and write to both columns\n\
+                 2. Backfill `{new}` and switch reads\n\
+                 3. Drop `{old}` in a later release"
+            ))
+            .recommendation("Use the expand/contract pattern instead of renaming in place.")
+            .confidence(0.95)
+            .probability(0.95)
+            .build()
+    }
+
+    fn alter_column(&self, column: &str, operation: &AlterColumnOperation) -> Vec<Finding> {
+        use AlterColumnOperation as Op;
+
+        let scope = self.scope;
+        let sets_default = matches!(operation, Op::SetDefault { .. } | Op::DropDefault);
+        if scope.sqlite() || (scope.mysql() && !sets_default) {
+            return vec![self.unsupported(&format!("ALTER COLUMN {column} {operation}"))];
+        }
+        match operation {
+            Op::SetNotNull => vec![self.set_not_null(column)],
+            Op::SetDataType { data_type, .. } => {
+                self.redefine_column("ALTER COLUMN TYPE", column, data_type)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_not_null(&self, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        let validated = scope.file.validated.contains(&crate::scope::key(table));
+        scope
+            .finding(
+                "set-not-null",
+                if validated {
+                    Severity::Low
+                } else {
+                    Severity::High
+                },
+                RiskCategory::Locking,
+                "sql-altertable.html#SQL-ALTERTABLE-DESC-SET-DROP-NOT-NULL",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("SET NOT NULL on {table}.{column}"))
+            .description(if validated {
+                "Fast if the constraint validated earlier in this file proves there are no NULLs."
+                    .to_string()
+            } else {
+                format!("`{table}` is locked while every row is checked for NULL.")
+            })
+            .technical_explanation(
+                "PostgreSQL scans the table under an ACCESS EXCLUSIVE lock, unless a validated \
+                 CHECK (column IS NOT NULL) constraint makes the scan unnecessary.",
+            )
+            .operational_impact("All queries on the table wait for the scan.")
+            .production_impact("Fails if any row is NULL, and rejects inserts without a value.")
+            .estimated_lock(if validated {
+                scope.brief_lock()
+            } else {
+                scope.long_lock()
+            })
             .estimated_runtime("Proportional to table size")
             .rollback_difficulty(RollbackDifficulty::Automatic)
             .safer_alternative(format!(
-                "CREATE INDEX CONCURRENTLY {idx_name} ON {table} (...)"
+                "1. ALTER TABLE {table} ADD CONSTRAINT c CHECK ({column} IS NOT NULL) NOT VALID\n\
+                 2. ALTER TABLE {table} VALIDATE CONSTRAINT c\n\
+                 3. ALTER TABLE {table} ALTER COLUMN {column} SET NOT NULL\n\
+                 4. ALTER TABLE {table} DROP CONSTRAINT c"
             ))
-            .recommendation("Use CREATE INDEX CONCURRENTLY for production tables with traffic.")
-            .documentation_url(
-                "https://www.postgresql.org/docs/current/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY",
-            )
-            .confidence(0.93)
-            .probability(0.9)
-            .build()];
+            .recommendation("Validate a CHECK constraint first (PostgreSQL 12 or newer).")
+            .build()
     }
 
-    if unique && !concurrent {
-        vec![Finding::builder()
-            .rule_id("create-unique-index")
-            .severity(Severity::Low)
-            .category(RiskCategory::Locking)
-            .database(database)
-            .sql_statement(parsed.sql.clone())
-            .migration_step(parsed.index)
-            .affected_objects(vec![format!("index:{idx_name}")])
-            .title(format!("CREATE UNIQUE INDEX on {table}"))
-            .description("Unique index creation validates all existing rows.")
-            .technical_explanation(
-                "Will fail if duplicate values exist. Consider CONCURRENTLY for large tables.",
+    fn redefine_column(&self, action: &str, column: &str, data_type: &DataType) -> Vec<Finding> {
+        let scope = self.scope;
+        let table = &self.table;
+        if scope.sqlite() || (scope.postgres() && action != "ALTER COLUMN TYPE") {
+            return vec![self.unsupported(action)];
+        }
+        vec![scope
+            .finding(
+                "alter-column-type",
+                Severity::High,
+                RiskCategory::Downtime,
+                "sql-altertable.html#SQL-ALTERTABLE-NOTES",
             )
-            .operational_impact("Table scan required for uniqueness validation.")
-            .production_impact("Migration fails if duplicates exist.")
-            .estimated_lock(if concurrent { "Light" } else { "Moderate" })
+            .affected_objects(self.column_objects(column))
+            .title(format!("{action} {table}.{column} to {data_type}"))
+            .description(format!(
+                "Changing the column can rewrite `{table}` while it is locked."
+            ))
+            .technical_explanation(if scope.postgres() {
+                "Most type changes rewrite the table and its indexes. Exceptions are widening a \
+                 VARCHAR and changing VARCHAR to TEXT."
+            } else {
+                "Changing the data type copies the table. Attributes that the new definition \
+                 leaves out, such as NOT NULL, DEFAULT and COMMENT, are removed."
+            })
+            .operational_impact("Heavy I/O and disk space for a second copy of the table.")
+            .production_impact(
+                "Queries wait for the rewrite, and values that do not fit abort it or are cut.",
+            )
+            .estimated_lock(scope.long_lock())
+            .estimated_runtime("Proportional to table size")
+            .rollback_difficulty(RollbackDifficulty::Partial)
+            .safer_alternative(
+                "1. Add a new column with the new type\n\
+                 2. Write to both and backfill in batches\n\
+                 3. Switch reads and drop the old column later",
+            )
+            .recommendation("Compare the current type first; avoid rewrites on large tables.")
+            .confidence(0.8)
+            .probability(0.8)
+            .build()]
+    }
+
+    fn add_constraint(&self, constraint: &TableConstraint) -> Vec<Finding> {
+        let scope = self.scope;
+        if scope.sqlite() {
+            return vec![self.unsupported("ADD CONSTRAINT")];
+        }
+        match constraint {
+            TableConstraint::Unique { .. } => {
+                vec![scope.unique_constraint(&self.table, "UNIQUE constraint")]
+            }
+            TableConstraint::PrimaryKey { .. } => {
+                vec![scope.unique_constraint(&self.table, "PRIMARY KEY")]
+            }
+            TableConstraint::ForeignKey { .. } | TableConstraint::Check { .. }
+                if self.not_valid =>
+            {
+                Vec::new()
+            }
+            TableConstraint::ForeignKey { .. } => vec![self.foreign_key()],
+            TableConstraint::Check { .. } => vec![self.check_constraint()],
+            TableConstraint::FulltextOrSpatial { .. } => {
+                vec![scope.fulltext_index(&self.table)]
+            }
+            TableConstraint::Index { .. } => Vec::new(),
+        }
+    }
+
+    fn foreign_key(&self) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "add-foreign-key",
+                Severity::Medium,
+                RiskCategory::Locking,
+                "sql-altertable.html",
+            )
+            .affected_objects(vec![format!("table:{table}")])
+            .title(format!("ADD FOREIGN KEY on {table}"))
+            .description("Writes are blocked on both tables while existing rows are checked.")
+            .technical_explanation(if scope.postgres() {
+                "A SHARE ROW EXCLUSIVE lock is held on the referencing and the referenced table \
+                 until every row is validated."
+            } else {
+                "With foreign_key_checks enabled the table is copied and concurrent writes are \
+                 blocked."
+            })
+            .operational_impact("Writes queue up for the whole check.")
+            .production_impact("Write timeouts; orphaned rows abort the migration.")
+            .estimated_lock(if scope.postgres() {
+                "SHARE ROW EXCLUSIVE on both tables: writes blocked"
+            } else {
+                scope.long_lock()
+            })
             .estimated_runtime("Proportional to table size")
             .rollback_difficulty(RollbackDifficulty::Automatic)
-            .safer_alternative("Verify no duplicates first. Use CONCURRENTLY.")
-            .recommendation("Run duplicate check query before migration.")
-            .documentation_url("https://www.postgresql.org/docs/current/sql-createindex.html")
+            .safer_alternative(if scope.postgres() {
+                "1. ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID\n\
+                 2. VALIDATE CONSTRAINT in a separate transaction"
+            } else {
+                "Use gh-ost or pt-online-schema-change, or add it in a quiet period."
+            })
+            .recommendation("Remove orphaned rows first and separate adding from validating.")
+            .build()
+    }
+
+    fn check_constraint(&self) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "add-check-constraint",
+                if scope.postgres() {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                },
+                RiskCategory::Locking,
+                "sql-altertable.html",
+            )
+            .affected_objects(vec![format!("table:{table}")])
+            .title(format!("ADD CHECK constraint on {table}"))
+            .description(format!("`{table}` is locked while every row is checked."))
+            .technical_explanation(
+                "The constraint is validated against all existing rows as part of the statement.",
+            )
+            .operational_impact("Queries queue up for the whole check.")
+            .production_impact("Timeouts; rows that violate the check abort the migration.")
+            .estimated_lock(scope.long_lock())
+            .estimated_runtime("Proportional to table size")
+            .rollback_difficulty(RollbackDifficulty::Automatic)
+            .safer_alternative(if scope.postgres() {
+                "1. ADD CONSTRAINT ... CHECK (...) NOT VALID\n\
+                 2. VALIDATE CONSTRAINT, which does not block reads or writes"
+            } else {
+                "Add the constraint in a quiet period, after checking the data."
+            })
+            .recommendation("Separate adding the constraint from validating it.")
+            .build()
+    }
+
+    fn unsupported(&self, action: &str) -> Finding {
+        let scope = self.scope;
+        let database = scope.database.as_str();
+        scope
+            .finding(
+                "unsupported-by-dialect",
+                Severity::High,
+                RiskCategory::Compatibility,
+                "sql-altertable.html",
+            )
+            .affected_objects(vec![format!("table:{}", self.table)])
+            .title(format!("{action} is not supported by {database}"))
+            .description(format!("Most {database} versions reject this statement."))
+            .technical_explanation(if scope.sqlite() {
+                "SQLite's ALTER TABLE can only rename tables and columns, and add or drop simple \
+                 columns."
+            } else {
+                "The syntax belongs to another database."
+            })
+            .operational_impact("The migration stops at this statement.")
+            .production_impact("The deployment fails.")
+            .estimated_lock("None, the statement fails")
+            .estimated_runtime("None, the statement fails")
+            .rollback_difficulty(RollbackDifficulty::Automatic)
+            .safer_alternative(if scope.sqlite() {
+                "Create a new table, copy the rows, drop the old table and rename the new one."
+            } else {
+                "Use the equivalent statement of the target database."
+            })
+            .recommendation("Check that --dialect names the database the migration runs on.")
             .confidence(0.85)
-            .probability(0.6)
-            .build()]
-    } else {
-        Vec::new()
+            .probability(0.95)
+            .build()
+    }
+
+    fn column_objects(&self, column: &str) -> Vec<String> {
+        vec![
+            format!("column:{}.{column}", self.table),
+            format!("table:{}", self.table),
+        ]
+    }
+}
+
+/// What the options of a column definition mean for existing rows.
+#[derive(Default)]
+struct ColumnTraits<'a> {
+    required: bool,
+    default: Option<&'a Expr>,
+    unique: bool,
+    primary: bool,
+    check: bool,
+    foreign_key: bool,
+    /// Computed from other columns.
+    generated: bool,
+    /// Computed and written to every row.
+    stored: bool,
+    /// SERIAL, IDENTITY or AUTO_INCREMENT.
+    numbered: bool,
+}
+
+impl<'a> ColumnTraits<'a> {
+    fn of(definition: &'a ColumnDef) -> Self {
+        let data_type = definition.data_type.to_string().to_lowercase();
+        let mut traits = Self {
+            numbered: matches!(
+                data_type.as_str(),
+                "serial" | "bigserial" | "smallserial" | "serial2" | "serial4" | "serial8"
+            ),
+            ..Self::default()
+        };
+        for option in &definition.options {
+            match &option.option {
+                ColumnOption::NotNull => traits.required = true,
+                ColumnOption::Default(Expr::Value(Value::Null)) => {}
+                ColumnOption::Default(expr) => traits.default = Some(expr),
+                ColumnOption::Unique { is_primary, .. } => {
+                    traits.unique = true;
+                    traits.primary |= is_primary;
+                    traits.required |= is_primary;
+                }
+                ColumnOption::Check(_) => traits.check = true,
+                ColumnOption::ForeignKey { .. } => traits.foreign_key = true,
+                ColumnOption::Identity(_) => traits.numbered = true,
+                ColumnOption::Generated {
+                    generation_expr: None,
+                    ..
+                } => traits.numbered = true,
+                ColumnOption::Generated {
+                    generated_as,
+                    generation_expr_mode,
+                    ..
+                } => {
+                    traits.generated = true;
+                    traits.stored = *generated_as == GeneratedAs::ExpStored
+                        || matches!(generation_expr_mode, Some(GeneratedExpressionMode::Stored));
+                }
+                ColumnOption::DialectSpecific(tokens) => {
+                    traits.numbered |= tokens
+                        .iter()
+                        .any(|t| t.to_string().to_uppercase().starts_with("AUTO"));
+                }
+                _ => {}
+            }
+        }
+        traits
+    }
+}
+
+fn is_volatile(expr: &Expr) -> bool {
+    mg_parser::words::upper_words(&expr.to_string(), mg_parser::words::Literals::Skip)
+        .iter()
+        .any(|word| {
+            let name = word.rsplit('.').next().unwrap_or(word);
+            VOLATILE_FUNCTIONS
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(name))
+        })
+}
+
+/// Whether SQLite accepts the expression as the default of an added column.
+fn is_constant(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(_) => true,
+        Expr::UnaryOp { expr, .. } => is_constant(expr),
+        // TRUE and FALSE may be read as identifiers.
+        Expr::Identifier(ident) => !ident.value.to_uppercase().starts_with("CURRENT_"),
+        _ => false,
     }
 }

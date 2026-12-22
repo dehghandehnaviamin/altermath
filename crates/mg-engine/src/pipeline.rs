@@ -1,11 +1,13 @@
-use mg_analysis::{
-    analyze_compatibility, analyze_locks, analyze_rollback, analyze_zero_downtime,
-    enrich_findings_with_locks, findings_from_rollback,
+use mg_analysis::{analyze_rollback, analyze_zero_downtime};
+use mg_core::finding::assign_ids;
+use mg_core::{
+    AnalysisReport, Config, Finding, MigrationStep, Result, RiskCategory, RollbackDifficulty,
+    ScoringEngine, Severity,
 };
-use mg_core::{AnalysisReport, Config, MigrationStep, Result, ScoringEngine};
-use mg_parser::MigrationInput;
+use mg_parser::words::{upper_words, Literals};
+use mg_parser::{MigrationInput, ParsedStatement};
 use mg_risk::RiskEngine;
-use mg_schema::{build_schema_from_statements, diff_schemas, SchemaChangeKind};
+use mg_schema::{build_schema_from_statements, diff_schemas, SchemaChange, SchemaChangeKind};
 
 pub struct AnalysisPipeline {
     config: Config,
@@ -17,8 +19,49 @@ impl AnalysisPipeline {
     }
 
     pub fn analyze(&self, input: &MigrationInput) -> Result<AnalysisReport> {
-        let mut report = AnalysisReport::new(input.database, &input.source);
+        let findings = RiskEngine::new(input.database, self.config.rules.clone())
+            .analyze_statements(&input.statements);
+        self.report(input, findings)
+    }
 
+    /// Reports how the schema in `after` differs from the one in `before`,
+    /// along with the risks of running `after` itself.
+    pub fn compare(
+        &self,
+        before: &MigrationInput,
+        after: &MigrationInput,
+    ) -> Result<AnalysisReport> {
+        let changes = diff_schemas(
+            &build_schema_from_statements(&before.statements),
+            &build_schema_from_statements(&after.statements),
+        );
+
+        let mut findings = RiskEngine::new(after.database, self.config.rules.clone())
+            .analyze_statements(&after.statements);
+        for (input, other) in [(before, after), (after, before)] {
+            for parsed in &input.statements {
+                let reported = findings
+                    .iter()
+                    .any(|f| f.file == parsed.file && f.line == parsed.line);
+                let same_on_both_sides = other.statements.iter().any(|s| s.sql == parsed.sql);
+                if !reported && !same_on_both_sides && is_missing_from_schema(parsed) {
+                    findings.push(not_compared(input, parsed));
+                }
+            }
+        }
+        findings.extend(changes.iter().map(|c| change_to_finding(c, after)));
+
+        let mut report = self.report(after, findings)?;
+        report.source = format!("compare: {} → {}", before.source, after.source);
+        Ok(report)
+    }
+
+    /// Applies the configuration to the findings and derives everything else.
+    fn report(&self, input: &MigrationInput, mut findings: Vec<Finding>) -> Result<AnalysisReport> {
+        self.config.rules.apply(&mut findings)?;
+        assign_ids(&mut findings);
+
+        let mut report = AnalysisReport::new(input.database, &input.source);
         report.migration_steps = input
             .statements
             .iter()
@@ -29,135 +72,121 @@ impl AnalysisPipeline {
                 line: s.line,
             })
             .collect();
-
-        let risk_engine = RiskEngine::new(input.database, self.config.rules.clone());
-        let mut findings = risk_engine.analyze_statements(&input.statements);
-
-        let locks = analyze_locks(&input.statements);
-        enrich_findings_with_locks(&mut findings, &locks);
-
-        let rollback = analyze_rollback(&input.statements);
-        findings.extend(findings_from_rollback(&rollback));
-
-        let _compatibility = analyze_compatibility(&findings);
-
-        self.config.rules.apply(&mut findings)?;
-
+        report.zero_downtime = analyze_zero_downtime(&findings);
+        report.rollback = analyze_rollback(&input.statements, input.database);
+        report.score = ScoringEngine::calculate(&findings, report.rollback.difficulty);
+        report.deployment_recommendation =
+            ScoringEngine::deployment_recommendation(&report.score, &findings);
+        report.deployment_reasoning = ScoringEngine::deployment_reasoning(
+            report.deployment_recommendation,
+            &report.score,
+            &findings,
+        );
         report.findings = findings;
-        report.zero_downtime = analyze_zero_downtime(&input.statements, &report.findings);
-        score_report(&mut report);
+        report.compute_statistics();
         Ok(report)
     }
+}
 
-    pub fn compare(
-        &self,
-        before: &MigrationInput,
-        after: &MigrationInput,
-    ) -> Result<AnalysisReport> {
-        let before_schema = build_schema_from_statements(&before.statements);
-        let after_schema = build_schema_from_statements(&after.statements);
-        let changes = diff_schemas(&before_schema, &after_schema);
-
-        let mut report = self.analyze(after)?;
-        report.source = format!("compare: {} → {}", before.source, after.source);
-
-        let mut diff_findings: Vec<_> = changes
+/// Whether the statement changes the schema but could not be replayed.
+fn is_missing_from_schema(parsed: &ParsedStatement) -> bool {
+    parsed.statement.is_none()
+        && matches!(
+            upper_words(&parsed.sql, Literals::Skip).first(),
+            Some(word) if ["CREATE", "ALTER", "DROP"].contains(&word.as_str())
+        )
+        && upper_words(&parsed.sql, Literals::Skip)
             .iter()
-            .filter_map(|change| change_to_finding(change, after.database))
-            .collect();
-        self.config.rules.apply(&mut diff_findings)?;
-        report.findings.extend(diff_findings);
-        score_report(&mut report);
-
-        Ok(report)
-    }
+            .take(4)
+            .any(|word| ["TABLE", "INDEX", "VIEW"].contains(&word.as_str()))
 }
 
-/// Derives score, recommendation and statistics from the report's findings.
-fn score_report(report: &mut AnalysisReport) {
-    report.score = ScoringEngine::calculate(&report.findings);
-    report.deployment_recommendation =
-        ScoringEngine::deployment_recommendation(&report.score, &report.findings);
-    report.deployment_reasoning = ScoringEngine::deployment_reasoning(
-        report.deployment_recommendation,
-        &report.score,
-        &report.findings,
-    );
-    report.compute_statistics();
+fn not_compared(input: &MigrationInput, parsed: &ParsedStatement) -> Finding {
+    let mut finding = Finding::builder()
+        .rule_id("unparsed-statement")
+        .severity(Severity::Medium)
+        .category(RiskCategory::Information)
+        .database(input.database)
+        .sql_statement(parsed.sql.clone())
+        .migration_step(parsed.index)
+        .title("Statement left out of the comparison")
+        .description("The schema diff does not include the effect of this statement.")
+        .technical_explanation(parsed.parse_error.clone().unwrap_or_default())
+        .rollback_difficulty(RollbackDifficulty::Manual)
+        .recommendation("Compare this statement by hand.")
+        .confidence(0.3)
+        .probability(0.5)
+        .build();
+    finding.file = parsed.file.clone();
+    finding.line = parsed.line;
+    finding
 }
 
-fn change_to_finding(
-    change: &mg_schema::SchemaChange,
-    database: mg_core::DatabaseKind,
-) -> Option<mg_core::Finding> {
-    use mg_core::{RiskCategory, RollbackDifficulty, Severity};
+fn change_to_finding(change: &SchemaChange, after: &MigrationInput) -> Finding {
+    use RiskCategory::{Breaking, DataLoss, Information, Integrity, Performance};
+    use SchemaChangeKind as Kind;
+    use Severity::{Critical, High, Info, Low, Medium};
 
     let (rule_id, severity, category, title) = match change.kind {
-        SchemaChangeKind::TableRemoved => (
-            "diff-table-removed",
-            Severity::Critical,
-            RiskCategory::DataLoss,
-            format!("Table removed: {}", change.object),
-        ),
-        SchemaChangeKind::ColumnRemoved => (
-            "diff-column-removed",
-            Severity::Critical,
-            RiskCategory::DataLoss,
-            format!("Column removed: {}", change.object),
-        ),
-        SchemaChangeKind::ColumnTypeChanged => (
+        Kind::TableAdded => ("diff-table-added", Info, Information, "Table added"),
+        Kind::TableRemoved => ("diff-table-removed", Critical, DataLoss, "Table removed"),
+        Kind::ColumnAdded => ("diff-column-added", Low, Information, "Column added"),
+        Kind::ColumnRemoved => ("diff-column-removed", Critical, DataLoss, "Column removed"),
+        Kind::ColumnTypeChanged => (
             "diff-column-type-changed",
-            Severity::High,
-            RiskCategory::Breaking,
-            format!("Column type changed: {}", change.object),
+            High,
+            Breaking,
+            "Column type changed",
         ),
-        SchemaChangeKind::ColumnNullableChanged => (
+        Kind::ColumnNullableChanged => (
             "diff-column-nullable-changed",
-            Severity::Medium,
-            RiskCategory::Integrity,
-            format!("Nullable constraint changed: {}", change.object),
+            Medium,
+            Integrity,
+            "Nullability changed",
         ),
-        SchemaChangeKind::TableAdded => (
-            "diff-table-added",
-            Severity::Info,
-            RiskCategory::Information,
-            format!("Table added: {}", change.object),
+        Kind::ColumnDefaultChanged => (
+            "diff-column-default-changed",
+            Low,
+            Integrity,
+            "Default changed",
         ),
-        SchemaChangeKind::ColumnAdded => (
-            "diff-column-added",
-            Severity::Low,
-            RiskCategory::Information,
-            format!("Column added: {}", change.object),
+        Kind::IndexAdded => ("diff-index-added", Info, Performance, "Index added"),
+        Kind::IndexRemoved => ("diff-index-removed", Medium, Performance, "Index removed"),
+        Kind::IndexChanged => ("diff-index-changed", Medium, Performance, "Index changed"),
+        Kind::ConstraintAdded => (
+            "diff-constraint-added",
+            Medium,
+            Integrity,
+            "Constraint added",
         ),
-        SchemaChangeKind::IndexAdded => (
-            "diff-index-added",
-            Severity::Info,
-            RiskCategory::Performance,
-            format!("Index added: {}", change.object),
+        Kind::ConstraintRemoved => (
+            "diff-constraint-removed",
+            Medium,
+            Integrity,
+            "Constraint removed",
         ),
-        SchemaChangeKind::IndexRemoved => (
-            "diff-index-removed",
-            Severity::Medium,
-            RiskCategory::Performance,
-            format!("Index removed: {}", change.object),
-        ),
-        _ => return None,
+        Kind::ViewAdded => ("diff-view-added", Info, Information, "View added"),
+        Kind::ViewRemoved => ("diff-view-removed", Medium, Breaking, "View removed"),
+        Kind::ViewChanged => ("diff-view-changed", Medium, Breaking, "View changed"),
     };
 
-    Some(
-        mg_core::Finding::builder()
-            .rule_id(rule_id)
-            .severity(severity)
-            .category(category)
-            .database(database)
-            .affected_objects(vec![change.object.clone()])
-            .title(title)
-            .description(change.details.clone())
-            .technical_explanation(change.details.clone())
-            .rollback_difficulty(RollbackDifficulty::Manual)
-            .recommendation("Review schema diff and coordinate application deployment.")
-            .confidence(0.85)
-            .probability(0.7)
-            .build(),
-    )
+    let mut finding = Finding::builder()
+        .rule_id(rule_id)
+        .severity(severity)
+        .category(category)
+        .database(after.database)
+        .affected_objects(vec![change.object.clone()])
+        .title(format!("{title}: {}", change.object))
+        .description(change.details.clone())
+        .technical_explanation("Found by comparing the two schema files.")
+        .rollback_difficulty(match category {
+            DataLoss => RollbackDifficulty::Impossible,
+            _ => RollbackDifficulty::Manual,
+        })
+        .recommendation("Plan a migration for the change and coordinate the deployment.")
+        .confidence(0.85)
+        .probability(0.7)
+        .build();
+    finding.file = Some(after.source.clone());
+    finding
 }

@@ -3,10 +3,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::finding::Finding;
 use crate::scoring::RiskScore;
-use crate::types::{DatabaseKind, DeploymentRecommendation};
+use crate::types::{DatabaseKind, DeploymentRecommendation, RollbackDifficulty};
+
+/// Version of the JSON report layout. Raised on incompatible changes.
+pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisReport {
+    /// Layout version, see [`SCHEMA_VERSION`].
+    #[serde(default)]
+    pub schema_version: u32,
+    /// migration_guard version that wrote the report.
     pub version: String,
     pub generated_at: DateTime<Utc>,
     pub database: DatabaseKind,
@@ -17,6 +24,8 @@ pub struct AnalysisReport {
     pub deployment_recommendation: DeploymentRecommendation,
     pub deployment_reasoning: String,
     pub zero_downtime: ZeroDowntimeAnalysis,
+    #[serde(default)]
+    pub rollback: RollbackAnalysis,
     pub statistics: AnalysisStatistics,
 }
 
@@ -36,7 +45,6 @@ pub struct ZeroDowntimeAnalysis {
     pub expand_contract_compatible: bool,
     pub online_schema_change_possible: bool,
     pub backward_compatible: bool,
-    pub forward_compatible: bool,
     pub violations: Vec<String>,
     pub suggestions: Vec<String>,
 }
@@ -50,11 +58,21 @@ impl Default for ZeroDowntimeAnalysis {
             expand_contract_compatible: true,
             online_schema_change_possible: true,
             backward_compatible: true,
-            forward_compatible: true,
             violations: Vec::new(),
             suggestions: Vec::new(),
         }
     }
+}
+
+/// How the migration can be undone.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RollbackAnalysis {
+    /// Difficulty of the hardest statement.
+    pub difficulty: RollbackDifficulty,
+    /// Statements that undo the migration, in the order to run them.
+    pub rollback_sql: Vec<String>,
+    /// Statements that need manual work or a backup.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -73,6 +91,7 @@ pub struct AnalysisStatistics {
 impl AnalysisReport {
     pub fn new(database: DatabaseKind, source: impl Into<String>) -> Self {
         Self {
+            schema_version: SCHEMA_VERSION,
             version: env!("CARGO_PKG_VERSION").to_string(),
             generated_at: Utc::now(),
             database,
@@ -83,6 +102,7 @@ impl AnalysisReport {
             deployment_recommendation: DeploymentRecommendation::Safe,
             deployment_reasoning: String::new(),
             zero_downtime: ZeroDowntimeAnalysis::default(),
+            rollback: RollbackAnalysis::default(),
             statistics: AnalysisStatistics::default(),
         }
     }

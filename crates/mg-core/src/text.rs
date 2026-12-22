@@ -10,6 +10,14 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Puts `text` on one line and shortens it to `max_chars` characters.
+pub fn one_line(text: &str, max_chars: usize) -> String {
+    truncate(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        max_chars,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

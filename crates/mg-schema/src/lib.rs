@@ -1,11 +1,9 @@
-//! Schema representation, graph, and diff.
+//! Schema model and diff.
 
-pub mod builder;
-pub mod diff;
-pub mod graph;
+mod builder;
+mod diff;
 pub mod model;
 
 pub use builder::build_schema_from_statements;
 pub use diff::{diff_schemas, SchemaChange, SchemaChangeKind};
-pub use graph::SchemaGraph;
 pub use model::Schema;

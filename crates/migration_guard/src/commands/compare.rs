@@ -1,8 +1,8 @@
 use mg_engine::AnalysisPipeline;
-use mg_parser::migration::load_from_strings;
 use mg_report::render_terminal;
 
 use crate::cli::OutputFormat;
+use crate::commands::load_path;
 
 pub fn run(
     config: &mg_core::Config,
@@ -11,9 +11,8 @@ pub fn run(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let database = config.database.kind();
-    let before_content = std::fs::read_to_string(before)?;
-    let after_content = std::fs::read_to_string(after)?;
-    let (before_input, after_input) = load_from_strings(&before_content, &after_content, database)?;
+    let before_input = load_path(before, database)?;
+    let after_input = load_path(after, database)?;
 
     let pipeline = AnalysisPipeline::new(config.clone());
     let report = pipeline.compare(&before_input, &after_input)?;

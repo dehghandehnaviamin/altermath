@@ -20,9 +20,8 @@ pub fn to_markdown(report: &AnalysisReport) -> Result<String> {
 
     md.push_str("## Risk Score\n\n");
     md.push_str(&format!(
-        "| Metric | Value |\n|--------|-------|\n| Overall | {} |\n| Safety | {} |\n| Deployment | {} |\n| Rollback | {} |\n| Confidence | {:.0}% |\n\n",
+        "| Metric | Value |\n|--------|-------|\n| Overall | {} |\n| Deployment | {} |\n| Rollback | {} |\n| Confidence | {:.0}% |\n\n",
         report.score.overall,
-        report.score.safety,
         report.score.deployment,
         report.score.rollback,
         report.score.confidence * 100.0

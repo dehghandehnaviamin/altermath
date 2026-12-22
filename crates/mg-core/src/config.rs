@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::finding::Finding;
-use crate::rule_ids::RULE_IDS;
+use crate::rules::{find_rule, RULES};
 use crate::types::{DatabaseKind, Severity};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -99,10 +99,11 @@ impl RulesConfig {
             .iter()
             .chain(self.severity_overrides.keys())
         {
-            if !RULE_IDS.contains(&rule.as_str()) {
+            if find_rule(rule).is_none() {
+                let known: Vec<_> = RULES.iter().map(|r| r.id).collect();
                 return Err(format!(
                     "unknown rule `{rule}` (known rules: {})",
-                    RULE_IDS.join(", ")
+                    known.join(", ")
                 ));
             }
         }
