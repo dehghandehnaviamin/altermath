@@ -69,7 +69,7 @@ Findings (2)
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: dehghandehnaviamin/migration_guard@v1.0.0-beta.1
+- uses: dehghandehnaviamin/migration_guard@v1.0.0-beta.2
   with:
     paths: migrations
     dialect: postgresql
@@ -86,7 +86,7 @@ The hook uses the `migration_guard` on your `PATH`:
 
 ```yaml
 - repo: https://github.com/dehghandehnaviamin/migration_guard
-  rev: v1.0.0-beta.1
+  rev: v1.0.0-beta.2
   hooks:
     - id: migration_guard
       files: ^migrations/

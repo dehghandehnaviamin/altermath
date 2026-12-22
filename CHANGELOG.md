@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0-beta.2]
+
 ### Fixed
 
 - Errors about files that cannot be read name the file, also for `--config` and for files in a directory, and give the cause only once.
@@ -52,6 +54,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 First version, not published.
 
-[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.1...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.2...HEAD
+[1.0.0-beta.2]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.1...v1.0.0-beta.2
 [1.0.0-beta.1]: https://github.com/dehghandehnaviamin/migration_guard/releases/tag/v1.0.0-beta.1
 [0.1.0]: https://github.com/dehghandehnaviamin/migration_guard/commits/main
