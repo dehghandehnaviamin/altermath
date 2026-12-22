@@ -92,11 +92,8 @@ fn failures(report: &AnalysisReport, threshold: Severity, min_score: Option<u32>
 
 /// Workflow command that makes GitHub show the finding next to the line.
 fn annotation(finding: &Finding, blocking: bool) -> String {
-    let data = |text: &str| {
-        text.replace('%', "%25")
-            .replace('\r', "%0D")
-            .replace('\n', "%0A")
-    };
+    // Without line breaks, only the percent sign needs the encoding of GitHub.
+    let data = |text: &str| escape_control(text).replace('%', "%25");
     let property = |text: &str| data(text).replace(':', "%3A").replace(',', "%2C");
     format!(
         "::{} file={},line={},title={}::{} {}",

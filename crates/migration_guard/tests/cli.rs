@@ -100,7 +100,12 @@ fn unreadable_files_are_named_once_with_the_cause() {
 /// A line that starts with `::` is a command for GitHub Actions.
 fn assert_not_forged(dir: &Path, path: &str) {
     for command in ["ci", "analyze", "risk"] {
-        let output = run(dir, &[command, path]);
+        let output = Command::new(env!("CARGO_BIN_EXE_migration_guard"))
+            .args([command, path])
+            .current_dir(dir)
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
         let text = stdout(&output) + &stderr(&output);
         assert!(text.contains(r"\n::error::forged\u{1b}[31m"), "{text}");
         assert!(!text.contains("\n::error::forged"), "{text}");
