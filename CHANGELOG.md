@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0-beta.4]
+
 ### Added
 
 - SQL that MySQL runs with `PREPARE` is analyzed, as in `SET @sql = IF(..., 'ALTER TABLE ...', 'SELECT 1')`.
@@ -90,7 +92,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 First version, not published.
 
-[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.3...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.4...HEAD
+[1.0.0-beta.4]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.3...v1.0.0-beta.4
 [1.0.0-beta.3]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.2...v1.0.0-beta.3
 [1.0.0-beta.2]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.1...v1.0.0-beta.2
 [1.0.0-beta.1]: https://github.com/dehghandehnaviamin/migration_guard/releases/tag/v1.0.0-beta.1

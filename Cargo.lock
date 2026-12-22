@@ -401,14 +401,14 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mg-advisor"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
 ]
 
 [[package]]
 name = "mg-analysis"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
  "mg-parser",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "mg-core"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "indexmap",
  "jiff",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "mg-engine"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-analysis",
  "mg-core",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "mg-html"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
  "mg-theme",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "mg-parser"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
  "sqlparser",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "mg-report"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
  "serde",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "mg-risk"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "mg-core",
  "mg-parser",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "mg-schema"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "indexmap",
  "mg-core",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "mg-terminal"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "crossterm",
  "mg-core",
@@ -495,14 +495,14 @@ dependencies = [
 
 [[package]]
 name = "mg-theme"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "migration_guard"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "anyhow",
  "clap",
