@@ -41,22 +41,11 @@ impl AnalysisPipeline {
 
         let _compatibility = analyze_compatibility(&findings);
 
-        // Schema diff findings are added via compare()
-        let _ = _schema_diff_findings;
+        self.config.rules.apply(&mut findings)?;
 
         report.findings = findings;
         report.zero_downtime = analyze_zero_downtime(&input.statements, &report.findings);
-
-        report.score = ScoringEngine::calculate(&report.findings);
-        report.deployment_recommendation =
-            ScoringEngine::deployment_recommendation(&report.score, &report.findings);
-        report.deployment_reasoning = ScoringEngine::deployment_reasoning(
-            report.deployment_recommendation,
-            &report.score,
-            &report.findings,
-        );
-
-        report.compute_statistics();
+        score_report(&mut report);
         Ok(report)
     }
 
@@ -72,31 +61,29 @@ impl AnalysisPipeline {
         let mut report = self.analyze(after)?;
         report.source = format!("compare: {} → {}", before.source, after.source);
 
-        for change in changes {
-            if let Some(finding) = change_to_finding(&change, after.database) {
-                report.findings.push(finding);
-            }
-        }
-
-        report.score = ScoringEngine::calculate(&report.findings);
-        report.deployment_recommendation =
-            ScoringEngine::deployment_recommendation(&report.score, &report.findings);
-        report.deployment_reasoning = ScoringEngine::deployment_reasoning(
-            report.deployment_recommendation,
-            &report.score,
-            &report.findings,
-        );
-        report.compute_statistics();
+        let mut diff_findings: Vec<_> = changes
+            .iter()
+            .filter_map(|change| change_to_finding(change, after.database))
+            .collect();
+        self.config.rules.apply(&mut diff_findings)?;
+        report.findings.extend(diff_findings);
+        score_report(&mut report);
 
         Ok(report)
     }
 }
 
-fn _schema_diff_findings(
-    _statements: &[mg_parser::ParsedStatement],
-    _database: mg_core::DatabaseKind,
-) -> Vec<mg_core::Finding> {
-    Vec::new()
+/// Derives score, recommendation and statistics from the report's findings.
+fn score_report(report: &mut AnalysisReport) {
+    report.score = ScoringEngine::calculate(&report.findings);
+    report.deployment_recommendation =
+        ScoringEngine::deployment_recommendation(&report.score, &report.findings);
+    report.deployment_reasoning = ScoringEngine::deployment_reasoning(
+        report.deployment_recommendation,
+        &report.score,
+        &report.findings,
+    );
+    report.compute_statistics();
 }
 
 fn change_to_finding(
@@ -105,43 +92,51 @@ fn change_to_finding(
 ) -> Option<mg_core::Finding> {
     use mg_core::{RiskCategory, RollbackDifficulty, Severity};
 
-    let (severity, category, title) = match change.kind {
+    let (rule_id, severity, category, title) = match change.kind {
         SchemaChangeKind::TableRemoved => (
+            "diff-table-removed",
             Severity::Critical,
             RiskCategory::DataLoss,
             format!("Table removed: {}", change.object),
         ),
         SchemaChangeKind::ColumnRemoved => (
+            "diff-column-removed",
             Severity::Critical,
             RiskCategory::DataLoss,
             format!("Column removed: {}", change.object),
         ),
         SchemaChangeKind::ColumnTypeChanged => (
+            "diff-column-type-changed",
             Severity::High,
             RiskCategory::Breaking,
             format!("Column type changed: {}", change.object),
         ),
         SchemaChangeKind::ColumnNullableChanged => (
+            "diff-column-nullable-changed",
             Severity::Medium,
             RiskCategory::Integrity,
             format!("Nullable constraint changed: {}", change.object),
         ),
         SchemaChangeKind::TableAdded => (
+            "diff-table-added",
             Severity::Info,
             RiskCategory::Information,
             format!("Table added: {}", change.object),
         ),
         SchemaChangeKind::ColumnAdded => (
+            "diff-column-added",
             Severity::Low,
             RiskCategory::Information,
             format!("Column added: {}", change.object),
         ),
         SchemaChangeKind::IndexAdded => (
+            "diff-index-added",
             Severity::Info,
             RiskCategory::Performance,
             format!("Index added: {}", change.object),
         ),
         SchemaChangeKind::IndexRemoved => (
+            "diff-index-removed",
             Severity::Medium,
             RiskCategory::Performance,
             format!("Index removed: {}", change.object),
@@ -151,6 +146,7 @@ fn change_to_finding(
 
     Some(
         mg_core::Finding::builder()
+            .rule_id(rule_id)
             .severity(severity)
             .category(category)
             .database(database)

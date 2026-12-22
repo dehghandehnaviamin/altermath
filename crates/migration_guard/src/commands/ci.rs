@@ -1,22 +1,18 @@
-use mg_core::Severity;
+use mg_core::{DeploymentRecommendation, Severity};
 use mg_engine::AnalysisPipeline;
-use mg_parser::{load_migration, load_migrations_from_dir};
 
-pub fn run(
-    config: &mg_core::Config,
-    paths: Vec<std::path::PathBuf>,
-    fail_on: &str,
-) -> anyhow::Result<i32> {
+use crate::commands::load_path;
+
+/// Checks every path and returns the process exit code: 0 when all pass, else 1.
+pub fn run(config: &mg_core::Config, paths: Vec<std::path::PathBuf>) -> anyhow::Result<i32> {
     let database = config.database.kind();
+    let threshold: Severity = config.ci.fail_on.parse().map_err(anyhow::Error::msg)?;
+    let min_score = config.ci.max_risk_score.unwrap_or(0);
     let pipeline = AnalysisPipeline::new(config.clone());
+    let mut failed = false;
 
     for path in paths {
-        let input = if path.is_dir() {
-            load_migrations_from_dir(&path, database)?
-        } else {
-            load_migration(&path, database)?
-        };
-
+        let input = load_path(&path, database)?;
         let report = pipeline.analyze(&input)?;
 
         println!(
@@ -27,33 +23,41 @@ pub fn run(
             report.findings.len()
         );
 
-        let threshold = match fail_on.to_lowercase().as_str() {
-            "critical" => Severity::Critical,
-            "high" => Severity::High,
-            "medium" => Severity::Medium,
-            "low" => Severity::Low,
-            _ => Severity::High,
-        };
-
-        let failed = report
+        let mut reasons = Vec::new();
+        let blocking = report
             .findings
             .iter()
-            .any(|f| severity_rank(f.severity) >= severity_rank(threshold));
-
-        if failed || report.score.overall < config.ci.max_risk_score.unwrap_or(0) {
-            eprintln!("CI check failed: migration exceeds {} threshold", fail_on);
-            return Ok(1);
+            .filter(|f| severity_rank(f.severity) >= severity_rank(threshold))
+            .count();
+        if blocking > 0 {
+            reasons.push(format!(
+                "{blocking} finding(s) at or above {} severity",
+                config.ci.fail_on.to_lowercase()
+            ));
+        }
+        if report.score.overall < min_score {
+            reasons.push(format!(
+                "score {} is below the required {min_score}",
+                report.score.overall
+            ));
+        }
+        if report.deployment_recommendation == DeploymentRecommendation::DoNotDeploy {
+            reasons.push("deployment recommendation is DO NOT DEPLOY".to_string());
         }
 
-        if matches!(
-            report.deployment_recommendation,
-            mg_core::DeploymentRecommendation::DoNotDeploy
-        ) {
-            eprintln!("CI check failed: deployment recommendation is DO NOT DEPLOY");
-            return Ok(1);
+        if !reasons.is_empty() {
+            failed = true;
+            eprintln!(
+                "CI check failed for {}: {}",
+                path.display(),
+                reasons.join("; ")
+            );
         }
     }
 
+    if failed {
+        return Ok(1);
+    }
     println!("CI check passed");
     Ok(0)
 }

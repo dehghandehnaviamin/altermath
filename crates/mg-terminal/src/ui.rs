@@ -1,3 +1,4 @@
+use mg_core::text::truncate;
 use mg_core::Severity;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -233,13 +234,5 @@ fn decision_color(rec: &mg_core::DeploymentRecommendation) -> Color {
         ManualReviewRequired => Color::Yellow,
         HighRisk => Color::Rgb(255, 140, 0),
         DoNotDeploy => Color::Red,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
     }
 }

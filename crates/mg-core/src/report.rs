@@ -90,6 +90,8 @@ impl AnalysisReport {
     pub fn compute_statistics(&mut self) {
         use crate::types::Severity;
 
+        self.statistics = AnalysisStatistics::default();
+
         let mut tables = indexmap::IndexSet::new();
         let mut columns = indexmap::IndexSet::new();
         let mut indexes = indexmap::IndexSet::new();

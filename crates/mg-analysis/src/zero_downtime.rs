@@ -17,7 +17,7 @@ pub fn analyze_zero_downtime(
                 zd.violations.push(format!(
                     "Destructive operation in step {}: {}",
                     parsed.index + 1,
-                    truncate_sql(&parsed.sql, 80)
+                    mg_core::text::truncate(&parsed.sql, 80)
                 ));
             }
             Statement::AlterTable { operations, .. } => {
@@ -64,14 +64,6 @@ pub fn analyze_zero_downtime(
     }
 
     zd
-}
-
-fn truncate_sql(sql: &str, max: usize) -> String {
-    if sql.len() <= max {
-        sql.to_string()
-    } else {
-        format!("{}...", &sql[..max])
-    }
 }
 
 trait ZeroDowntimeHints {

@@ -80,19 +80,20 @@ migration_guard  postgresql
 ────────────────────────────────────────
 
 Deployment: DO NOT DEPLOY
-Risk score is 20 with 1 critical findings. This migration should not reach production without redesign.
+Risk score is 45 with 1 critical findings. This migration should not reach production without redesign.
 
-Risk Score: 20 / 100  (confidence: 96%)
+Risk Score: 45 / 100  (confidence: 90%)
 
 Findings (2)
 
   ▲ CRITICAL DROP COLUMN users.email
     Removing column `email` from `users` permanently destroys stored data.
     → Follow expand/contract migration pattern.
+    SQL: ALTER TABLE users DROP COLUMN email
 
-  ▲ MEDIUM CREATE INDEX without CONCURRENTLY on users
-    Non-concurrent index creation blocks writes on the table for the entire build duration.
-    → Use CREATE INDEX CONCURRENTLY for production tables with traffic.
+  ▲ MEDIUM Rollback concern
+    DROP COLUMN on `users` is irreversible without backup
+    → Prepare rollback scripts and verify backup/recovery procedures before deploying.
 ```
 
 ## Architecture
@@ -128,14 +129,23 @@ dialect = "postgresql"
 disallow_drop_table = true
 disallow_truncate = true
 require_concurrent_index = false
+require_if_exists = true
+ignore_rules = ["rollback-concern"]
+
+[rules.severity_overrides]
+rename-column = "medium"
 
 [ci]
 fail_on = "high"
-max_risk_score = 70
+max_risk_score = 70 # fail when the score (100 = safest) drops below this
 
 [theme]
 name = "dark"
 ```
+
+Command-line options such as `--dialect`, `--format` and `ci --fail-on` take precedence over the file. An invalid file is an error, not a fallback to defaults.
+
+`ignore_rules` and `severity_overrides` take rule IDs. Each finding in the JSON output carries its ID in `rule_id`; the full list is in [`rule_ids.rs`](crates/mg-core/src/rule_ids.rs).
 
 ## CLI Commands
 
@@ -154,7 +164,7 @@ name = "dark"
 ```bash
 cargo build
 cargo test --workspace
-cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 

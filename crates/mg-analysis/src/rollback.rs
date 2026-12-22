@@ -126,6 +126,7 @@ pub fn findings_from_rollback(analysis: &RollbackAnalysis) -> Vec<Finding> {
         .iter()
         .map(|w| {
             Finding::builder()
+                .rule_id("rollback-concern")
                 .severity(Severity::Medium)
                 .category(mg_core::RiskCategory::Rollback)
                 .title("Rollback concern")

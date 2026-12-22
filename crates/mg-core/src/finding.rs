@@ -6,6 +6,9 @@ use crate::types::{DatabaseKind, RiskCategory, RollbackDifficulty, Severity};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
     pub id: Uuid,
+    /// Rule that produced the finding, see [`crate::RULE_IDS`].
+    #[serde(default)]
+    pub rule_id: String,
     pub severity: Severity,
     pub category: RiskCategory,
     pub database: DatabaseKind,
@@ -35,6 +38,7 @@ impl Finding {
 
 #[derive(Default)]
 pub struct FindingBuilder {
+    rule_id: String,
     severity: Option<Severity>,
     category: Option<RiskCategory>,
     database: DatabaseKind,
@@ -57,6 +61,11 @@ pub struct FindingBuilder {
 }
 
 impl FindingBuilder {
+    pub fn rule_id(mut self, rule_id: impl Into<String>) -> Self {
+        self.rule_id = rule_id.into();
+        self
+    }
+
     pub fn severity(mut self, severity: Severity) -> Self {
         self.severity = Some(severity);
         self
@@ -155,6 +164,7 @@ impl FindingBuilder {
     pub fn build(self) -> Finding {
         Finding {
             id: Uuid::new_v4(),
+            rule_id: self.rule_id,
             severity: self.severity.unwrap_or(Severity::Info),
             category: self.category.unwrap_or(RiskCategory::Information),
             database: self.database,

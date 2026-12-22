@@ -1,7 +1,13 @@
-pub fn run() -> anyhow::Result<()> {
+use std::path::Path;
+
+pub fn run(config_path: Option<&Path>) -> anyhow::Result<()> {
     println!("migration_guard doctor\n");
 
-    let checks = [check_rust_version(), check_config(), check_parser()];
+    let checks = [
+        check_rust_version(),
+        check_config(config_path),
+        check_parser(),
+    ];
 
     let mut all_ok = true;
     for (name, ok, detail) in checks {
@@ -27,17 +33,15 @@ fn check_rust_version() -> (&'static str, bool, String) {
     ("Rust toolchain", true, format!("rustc {}", rustc_version()))
 }
 
-fn check_config() -> (&'static str, bool, String) {
-    match mg_core::Config::discover() {
-        Some(c) => (
+fn check_config(path: Option<&Path>) -> (&'static str, bool, String) {
+    match crate::cli::load_config(path) {
+        Ok(Some(c)) => (
             "Configuration",
             true,
-            format!(
-                "found migration_guard.toml (dialect: {})",
-                c.database.dialect
-            ),
+            format!("configuration file OK (dialect: {})", c.database.dialect),
         ),
-        None => (
+        Err(e) => ("Configuration", false, e.to_string()),
+        Ok(None) => (
             "Configuration",
             true,
             "no config file (using defaults)".into(),

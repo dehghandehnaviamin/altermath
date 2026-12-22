@@ -1,11 +1,12 @@
 use mg_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
 use mg_parser::ParsedStatement;
-use sqlparser::ast::{AlterTableOperation, Expr, ObjectName, ObjectType};
+use sqlparser::ast::{AlterColumnOperation, AlterTableOperation, Expr, ObjectName, ObjectType};
 
 pub fn analyze_drop(
     parsed: &ParsedStatement,
     object_type: &ObjectType,
     names: &[ObjectName],
+    if_exists: bool,
     database: DatabaseKind,
     config: &mg_core::RulesConfig,
 ) -> Vec<Finding> {
@@ -32,6 +33,7 @@ pub fn analyze_drop(
             for obj in &objects {
                 findings.push(
                     Finding::builder()
+                        .rule_id("drop-table")
                         .severity(severity)
                         .category(RiskCategory::DataLoss)
                         .database(database)
@@ -75,6 +77,7 @@ pub fn analyze_drop(
             for obj in &objects {
                 findings.push(
                     Finding::builder()
+                        .rule_id("drop-index")
                         .severity(Severity::Medium)
                         .category(RiskCategory::Performance)
                         .database(database)
@@ -111,6 +114,40 @@ pub fn analyze_drop(
         _ => {}
     }
 
+    // MySQL has no DROP INDEX IF EXISTS.
+    let if_exists_available =
+        !(database == DatabaseKind::MySQL && matches!(object_type, ObjectType::Index));
+    if config.require_if_exists && !if_exists && if_exists_available {
+        findings.push(
+            Finding::builder()
+                .rule_id("drop-without-if-exists")
+                .severity(Severity::Low)
+                .category(RiskCategory::Compatibility)
+                .database(database)
+                .sql_statement(parsed.sql.clone())
+                .migration_step(parsed.index)
+                .title(format!(
+                    "DROP {object_type} without IF EXISTS: {}",
+                    objects.join(", ")
+                ))
+                .description("The statement fails if the object has already been removed.")
+                .technical_explanation(
+                    "Without IF EXISTS a re-run or a drifted environment aborts the migration.",
+                )
+                .operational_impact("Migration may stop partway through.")
+                .production_impact("Deployment is interrupted if the object is missing.")
+                .rollback_difficulty(RollbackDifficulty::Automatic)
+                .safer_alternative(format!(
+                    "DROP {object_type} IF EXISTS {}",
+                    objects.join(", ")
+                ))
+                .recommendation("Add IF EXISTS so the migration can be re-run.")
+                .confidence(0.95)
+                .probability(0.2)
+                .build(),
+        );
+    }
+
     findings
 }
 
@@ -134,6 +171,7 @@ pub fn analyze_truncate(
                 .collect::<Vec<_>>()
                 .join(".");
             Finding::builder()
+                .rule_id("truncate-table")
                 .severity(Severity::Critical)
                 .category(RiskCategory::DataLoss)
                 .database(database)
@@ -175,6 +213,7 @@ pub fn analyze_delete(
     }
 
     vec![Finding::builder()
+        .rule_id("delete-without-where")
         .severity(Severity::Critical)
         .category(RiskCategory::DataLoss)
         .database(database)
@@ -209,6 +248,7 @@ pub fn analyze_update(
     }
 
     vec![Finding::builder()
+        .rule_id("update-without-where")
         .severity(Severity::High)
         .category(RiskCategory::DataLoss)
         .database(database)
@@ -254,6 +294,7 @@ pub fn analyze_alter_table(
             AlterTableOperation::DropColumn { column_name, .. } => {
                 findings.push(
                     Finding::builder()
+                        .rule_id("drop-column")
                         .severity(Severity::Critical)
                         .category(RiskCategory::DataLoss)
                         .database(database)
@@ -286,50 +327,49 @@ pub fn analyze_alter_table(
                         .build(),
                 );
             }
-            AlterTableOperation::AlterColumn { column_name, op } => {
-                if let sqlparser::ast::AlterColumnOperation::SetDataType { data_type, .. } = op {
-                    findings.push(
-                        Finding::builder()
-                            .severity(Severity::High)
-                            .category(RiskCategory::Breaking)
-                            .database(database)
-                            .sql_statement(parsed.sql.clone())
-                            .migration_step(parsed.index)
-                            .affected_objects(vec![format!(
-                                "column:{table}.{}",
-                                column_name.value
-                            )])
-                            .title(format!(
-                                "ALTER COLUMN type on {}.{}",
-                                table, column_name.value
-                            ))
-                            .description(format!(
-                                "Changing column type to {} may fail or cause data truncation.",
-                                data_type
-                            ))
-                            .technical_explanation(
-                                "Type changes may require table rewrite and cast existing values. \
+            AlterTableOperation::AlterColumn {
+                column_name,
+                op: AlterColumnOperation::SetDataType { data_type, .. },
+            } => {
+                findings.push(
+                    Finding::builder()
+                        .rule_id("alter-column-type")
+                        .severity(Severity::High)
+                        .category(RiskCategory::Breaking)
+                        .database(database)
+                        .sql_statement(parsed.sql.clone())
+                        .migration_step(parsed.index)
+                        .affected_objects(vec![format!("column:{table}.{}", column_name.value)])
+                        .title(format!(
+                            "ALTER COLUMN type on {}.{}",
+                            table, column_name.value
+                        ))
+                        .description(format!(
+                            "Changing column type to {} may fail or cause data truncation.",
+                            data_type
+                        ))
+                        .technical_explanation(
+                            "Type changes may require table rewrite and cast existing values. \
                                  Incompatible casts will fail the migration.",
-                            )
-                            .operational_impact("Table rewrite with ACCESS EXCLUSIVE lock.")
-                            .production_impact(
-                                "Application may receive different types. Existing data may be lost.",
-                            )
-                            .estimated_lock("Exclusive during rewrite")
-                            .estimated_runtime("Proportional to table size")
-                            .rollback_difficulty(RollbackDifficulty::Manual)
-                            .safer_alternative(
-                                "Add new column, backfill, dual-write, switch reads, drop old column.",
-                            )
-                            .recommendation("Test cast behavior on production-sized data in staging.")
-                            .documentation_url(
-                                "https://www.postgresql.org/docs/current/sql-altertable.html",
-                            )
-                            .confidence(0.88)
-                            .probability(0.7)
-                            .build(),
-                    );
-                }
+                        )
+                        .operational_impact("Table rewrite with ACCESS EXCLUSIVE lock.")
+                        .production_impact(
+                            "Application may receive different types. Existing data may be lost.",
+                        )
+                        .estimated_lock("Exclusive during rewrite")
+                        .estimated_runtime("Proportional to table size")
+                        .rollback_difficulty(RollbackDifficulty::Manual)
+                        .safer_alternative(
+                            "Add new column, backfill, dual-write, switch reads, drop old column.",
+                        )
+                        .recommendation("Test cast behavior on production-sized data in staging.")
+                        .documentation_url(
+                            "https://www.postgresql.org/docs/current/sql-altertable.html",
+                        )
+                        .confidence(0.88)
+                        .probability(0.7)
+                        .build(),
+                );
             }
             AlterTableOperation::AddColumn { column_def, .. } => {
                 let has_not_null = column_def
@@ -344,6 +384,7 @@ pub fn analyze_alter_table(
                 if has_not_null && !has_default {
                     findings.push(
                         Finding::builder()
+                            .rule_id("add-not-null-column")
                             .severity(Severity::High)
                             .category(RiskCategory::Integrity)
                             .database(database)
@@ -388,6 +429,7 @@ pub fn analyze_alter_table(
             } => {
                 findings.push(
                     Finding::builder()
+                        .rule_id("rename-column")
                         .severity(Severity::High)
                         .category(RiskCategory::Breaking)
                         .database(database)
@@ -458,6 +500,7 @@ pub fn analyze_create_index(
 
     if database == DatabaseKind::PostgreSQL && config.require_concurrent_index && !concurrent {
         return vec![Finding::builder()
+            .rule_id("create-index-not-concurrent")
             .severity(Severity::Medium)
             .category(RiskCategory::Locking)
             .database(database)
@@ -490,6 +533,7 @@ pub fn analyze_create_index(
 
     if unique && !concurrent {
         vec![Finding::builder()
+            .rule_id("create-unique-index")
             .severity(Severity::Low)
             .category(RiskCategory::Locking)
             .database(database)

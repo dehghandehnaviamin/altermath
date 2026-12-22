@@ -19,7 +19,10 @@ pub fn load_migration(path: &Path, database: DatabaseKind) -> Result<MigrationIn
     let mut statements = Vec::new();
 
     for (index, sql) in raw.into_iter().enumerate() {
-        let mut parsed = extract_statements(&sql, database)?;
+        let mut parsed = extract_statements(&sql, database).map_err(|e| match e {
+            Error::Parse(message) => Error::Parse(format!("{source}: {message}")),
+            other => other,
+        })?;
         for stmt in parsed.iter_mut() {
             stmt.index = index;
             stmt.file = Some(source.clone());
@@ -38,18 +41,24 @@ pub fn load_migrations_from_dir(dir: &Path, database: DatabaseKind) -> Result<Mi
     let mut all_statements = Vec::new();
     let mut sources = Vec::new();
 
-    let mut files: Vec<PathBuf> = WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_type().is_file()
-                && matches!(
-                    e.path().extension().and_then(|s| s.to_str()),
-                    Some("sql") | Some("SQL")
-                )
-        })
-        .map(|e| e.into_path())
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in WalkDir::new(dir) {
+        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+        let is_sql = matches!(
+            entry.path().extension().and_then(|s| s.to_str()),
+            Some("sql") | Some("SQL")
+        );
+        if is_sql && entry.file_type().is_file() {
+            files.push(entry.into_path());
+        }
+    }
+
+    if files.is_empty() {
+        return Err(Error::Other(format!(
+            "no .sql files found in {}",
+            dir.display()
+        )));
+    }
 
     files.sort();
 

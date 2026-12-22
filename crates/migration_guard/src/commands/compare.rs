@@ -23,7 +23,7 @@ pub fn run(
         OutputFormat::Json => mg_report::to_json(&report)?,
         OutputFormat::Markdown => mg_report::to_markdown(&report)?,
         OutputFormat::Html => {
-            mg_html::render_html(&report, mg_theme::ThemeName::from_str(&config.theme.name))?
+            mg_html::render_html(&report, mg_theme::ThemeName::from_name(&config.theme.name))?
         }
         OutputFormat::Sarif => mg_report::to_sarif(&report)?,
         OutputFormat::Csv => mg_report::to_csv(&report)?,

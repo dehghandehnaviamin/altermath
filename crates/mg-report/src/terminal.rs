@@ -1,3 +1,4 @@
+use mg_core::text::truncate;
 use mg_core::AnalysisReport;
 
 const RESET: &str = "\x1b[0m";
@@ -7,7 +8,6 @@ const RED: &str = "\x1b[31m";
 const YELLOW: &str = "\x1b[33m";
 const GREEN: &str = "\x1b[32m";
 const CYAN: &str = "\x1b[36m";
-const MAGENTA: &str = "\x1b[35m";
 
 pub fn render_terminal(report: &AnalysisReport, color: bool) -> String {
     if color {
@@ -126,13 +126,5 @@ fn severity_color(severity: mg_core::Severity) -> &'static str {
         mg_core::Severity::Medium => YELLOW,
         mg_core::Severity::Low => CYAN,
         mg_core::Severity::Info => DIM,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
     }
 }

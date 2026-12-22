@@ -72,12 +72,10 @@ pub fn split_sql_statements(content: &str) -> Vec<String> {
 
         if let Some(ref tag) = dollar_tag {
             if c == '$' {
-                let rest: String = chars[i..].iter().collect();
-                if rest.starts_with(&format!("${}$", tag)) {
-                    for ch in format!("${}$", tag).chars() {
-                        current.push(ch);
-                    }
-                    i += tag.len() + 2;
+                let closing: Vec<char> = format!("${tag}$").chars().collect();
+                if chars[i..].starts_with(&closing) {
+                    current.extend(&closing);
+                    i += closing.len();
                     dollar_tag = None;
                     continue;
                 }
@@ -88,19 +86,14 @@ pub fn split_sql_statements(content: &str) -> Vec<String> {
         }
 
         if !in_single_quote && !in_double_quote && c == '$' {
-            if let Some(end) = content[i + 1..].find('$') {
-                let tag = &content[i + 1..i + 1 + end];
+            if let Some(end) = chars[i + 1..].iter().position(|&ch| ch == '$') {
+                let tag = &chars[i + 1..i + 1 + end];
                 if tag
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                    || tag.is_empty()
+                    .iter()
+                    .all(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
                 {
-                    dollar_tag = Some(tag.to_string());
-                    current.push('$');
-                    for ch in tag.chars() {
-                        current.push(ch);
-                    }
-                    current.push('$');
+                    dollar_tag = Some(tag.iter().collect());
+                    current.extend(&chars[i..i + end + 2]);
                     i += end + 2;
                     continue;
                 }
@@ -155,4 +148,27 @@ pub fn split_sql_statements(content: &str) -> Vec<String> {
     }
 
     statements
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_dollar_quotes_after_non_ascii_text() {
+        let sql = "-- سلام دنیا\nCREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql;\nSELECT 2;";
+        let statements = split_sql_statements(sql);
+        assert_eq!(statements.len(), 2);
+        assert!(statements[0].ends_with("$$ SELECT 1; $$ LANGUAGE sql"));
+        assert_eq!(statements[1], "SELECT 2");
+    }
+
+    #[test]
+    fn splits_tagged_dollar_quotes_with_non_ascii_body() {
+        let sql = "SELECT $body$ سلام; $$ دنیا; $body$; SELECT 2;";
+        assert_eq!(
+            split_sql_statements(sql),
+            ["SELECT $body$ سلام; $$ دنیا; $body$", "SELECT 2"]
+        );
+    }
 }

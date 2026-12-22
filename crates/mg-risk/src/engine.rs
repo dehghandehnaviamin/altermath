@@ -33,8 +33,18 @@ impl RiskEngine {
 
         match &parsed.statement {
             Statement::Drop {
-                object_type, names, ..
-            } => analyze_drop(parsed, object_type, names, self.database, &self.config),
+                object_type,
+                names,
+                if_exists,
+                ..
+            } => analyze_drop(
+                parsed,
+                object_type,
+                names,
+                *if_exists,
+                self.database,
+                &self.config,
+            ),
             Statement::Truncate { table_names, .. } => {
                 let names: Vec<ObjectName> = table_names.iter().map(|t| t.name.clone()).collect();
                 analyze_truncate(parsed, &names, self.database, &self.config)
@@ -70,6 +80,7 @@ impl RiskEngine {
 
 fn schema_change_findings(parsed: &ParsedStatement, database: DatabaseKind) -> Vec<Finding> {
     vec![Finding::builder()
+        .rule_id("drop-column")
         .severity(Severity::Critical)
         .category(RiskCategory::DataLoss)
         .database(database)
