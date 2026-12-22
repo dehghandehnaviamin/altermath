@@ -1,6 +1,6 @@
 [package]
 name = "mg-parser"
-description = "SQL parsing and migration extraction for migration_guard"
+description = "SQL parsing and migration extraction (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

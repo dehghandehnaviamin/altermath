@@ -1,0 +1,93 @@
+name: migration_guard
+description: Find risky statements in SQL migrations before they reach production
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  paths:
+    description: SQL files or directories to check, one per line
+    required: true
+  dialect:
+    description: postgresql, mysql, mariadb, sqlite or generic. Defaults to the configuration file
+    default: ""
+  fail-on:
+    description: Lowest severity that fails the check. Defaults to the configuration file
+    default: ""
+  config:
+    description: Configuration file. Defaults to migration_guard.toml, if present
+    default: ""
+  sarif-file:
+    description: Also write the findings to this SARIF file
+    default: ""
+  version:
+    description: >-
+      Release to use, such as v1.0.0. Defaults to the version tag the action is used with, else
+      the latest release. "source" builds the action's own checkout and needs a Rust toolchain
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install migration_guard
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_PATH: ${{ github.action_path }}
+        REPOSITORY: ${{ github.action_repository || 'dehghandehnaviamin/migration_guard' }}
+        BIN_DIR: ${{ runner.temp }}/migration_guard
+      run: |
+        set -euo pipefail
+        mkdir -p "$BIN_DIR"
+        if [ "$VERSION" = source ]; then
+          cargo build --release --locked --package migration_guard \
+            --manifest-path "$ACTION_PATH/Cargo.toml" --target-dir "$ACTION_PATH/target"
+          cp "$ACTION_PATH/target/release/migration_guard"* "$BIN_DIR/"
+        else
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) target=x86_64-unknown-linux-musl ;;
+            Linux-ARM64) target=aarch64-unknown-linux-musl ;;
+            macOS-X64) target=x86_64-apple-darwin ;;
+            macOS-ARM64) target=aarch64-apple-darwin ;;
+            Windows-X64) target=x86_64-pc-windows-msvc ;;
+            *) echo "::error::no migration_guard binary for $RUNNER_OS $RUNNER_ARCH"; exit 2 ;;
+          esac
+          if [ -z "$VERSION" ] && [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            VERSION=$ACTION_REF
+          fi
+          name="migration_guard-$target.tar.gz"
+          cd "$BIN_DIR"
+          # Without a tag, gh picks the latest release.
+          gh release download ${VERSION:+"$VERSION"} --repo "$REPOSITORY" --clobber \
+            --pattern "$name" --pattern "$name.sha256"
+          if command -v sha256sum >/dev/null; then
+            sha256sum --check "$name.sha256"
+          else
+            shasum -a 256 --check "$name.sha256"
+          fi
+          tar -xzf "$name"
+        fi
+
+    - name: Check migrations
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+        DIALECT: ${{ inputs.dialect }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        CONFIG: ${{ inputs.config }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+        BIN_DIR: ${{ runner.temp }}/migration_guard
+      run: |
+        args=()
+        if [ -n "$DIALECT" ]; then args+=(--dialect "$DIALECT"); fi
+        if [ -n "$CONFIG" ]; then args+=(--config "$CONFIG"); fi
+        args+=(ci)
+        if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
+        if [ -n "$SARIF_FILE" ]; then args+=(--sarif "$SARIF_FILE"); fi
+        args+=(--)
+        while IFS= read -r path; do
+          if [ -n "$path" ]; then args+=("$path"); fi
+        done <<< "$PATHS"
+        "$BIN_DIR/migration_guard" "${args[@]}"

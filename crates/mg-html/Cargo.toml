@@ -1,6 +1,6 @@
 [package]
 name = "mg-html"
-description = "Premium HTML report generation for migration_guard"
+description = "Premium HTML report generation (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,0 +1,6 @@
+- id: migration_guard
+  name: migration_guard
+  description: Find risky statements in SQL migrations. Needs migration_guard on the PATH.
+  entry: migration_guard ci
+  language: system
+  types: [sql]

@@ -1,6 +1,6 @@
 [package]
 name = "mg-schema"
-description = "Schema graph and diff for migration_guard"
+description = "Schema model and diff (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

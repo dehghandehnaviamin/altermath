@@ -1,6 +1,6 @@
 [package]
 name = "mg-core"
-description = "Core types, configuration, and scoring for migration_guard"
+description = "Core types, configuration, and scoring (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

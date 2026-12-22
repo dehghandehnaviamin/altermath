@@ -1,6 +1,6 @@
 [package]
 name = "mg-engine"
-description = "Analysis pipeline orchestration for migration_guard"
+description = "Analysis pipeline orchestration (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

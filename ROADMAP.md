@@ -1,48 +1,18 @@
 # Roadmap
 
-## v0.1 — Core Engine (current)
+## v1.0 — Stable command line tool
 
-- [x] SQL parsing (PostgreSQL, MySQL, SQLite)
-- [x] Risk detection engine
-- [x] CLI with analyze, compare, ci, doctor, explain, risk
-- [x] Terminal and HTML reports
-- [x] TUI with ratatui
-- [x] JSON, Markdown, SARIF, CSV export
+- [x] Rules for PostgreSQL, MySQL, MariaDB and SQLite, each with a test
+- [x] Statements that cannot be parsed are reported instead of stopping the analysis
+- [x] Stable rule IDs, JSON layout, SARIF output and exit codes
+- [x] GitHub Action and pre-commit hook
+- [x] Binaries for Linux, macOS and Windows
+- [ ] Feedback from the beta
 
-## v0.2 — Advanced Risk Analysis
+## Later
 
-- [ ] Table size estimation from live database connection
-- [ ] Replication lag impact analysis
-- [ ] Custom rule engine with user-defined policies
-- [ ] ORM migration format support (Prisma, Alembic, Flyway)
-
-## v0.3 — Interactive TUI
-
-- [ ] Command palette
-- [ ] Diff viewer
-- [ ] Dependency graph visualization
-
-## v0.4 — Premium HTML Reports
-
-- [ ] Interactive charts
-- [ ] Theme switcher in browser
-- [ ] PDF export
-
-## v0.5 — Plugin System
-
-- [ ] Stable plugin API
-- [ ] Custom risk analyzers
-- [ ] Organization policy plugins
-
-## v0.6 — Cloud Database Support
-
-- [ ] AWS RDS / Aurora analysis
-- [ ] Cloud SQL / AlloyDB
-- [ ] Connection-based live schema inspection
-
-## v1.0 — Stable Public API
-
-- [ ] Semver-stable crate APIs
-- [ ] GitHub Action
-- [ ] Pre-commit hook
-- [ ] VS Code extension
+- Ignoring a finding with a comment in the SQL file
+- Transactions opened by the migration tool (Prisma, Alembic, Flyway)
+- Table sizes from a live database, for estimates of lock times
+- User-defined rules
+- VS Code extension

@@ -4,11 +4,12 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x   | Yes       |
+| 1.x     | Yes       |
+| 0.1.x   | No        |
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately via GitHub Security Advisories or by emailing the maintainers.
+Please report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/dehghandehnaviamin/migration_guard/security/advisories/new).
 
 Do not open public issues for security vulnerabilities.
 
@@ -16,12 +17,12 @@ Do not open public issues for security vulnerabilities.
 
 - **Offline by default** — No telemetry, no hidden network access
 - **No cloud dependency** — All analysis runs locally
-- **Supply chain** — Dependencies audited via `cargo audit` in CI
-- **Input handling** — SQL files are parsed locally; no execution against databases unless explicitly configured
+- **Supply chain** — Dependencies checked with `cargo deny` in CI
+- **Input handling** — SQL files are parsed locally; nothing is ever run against a database
 
 ## Dependency Auditing
 
 ```bash
-cargo install cargo-audit
-cargo audit
+cargo install cargo-deny
+cargo deny check
 ```

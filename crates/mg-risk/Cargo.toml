@@ -1,6 +1,6 @@
 [package]
 name = "mg-risk"
-description = "Risk detection engine for migration_guard"
+description = "Risk detection engine (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

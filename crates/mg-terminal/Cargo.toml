@@ -1,6 +1,6 @@
 [package]
 name = "mg-terminal"
-description = "Terminal UI for migration_guard"
+description = "Terminal UI (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
