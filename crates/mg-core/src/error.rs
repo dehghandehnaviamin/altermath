@@ -4,8 +4,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
+    /// The message already holds the cause, so it is not exposed as the source.
+    /// Printing the error chain would repeat it otherwise.
+    #[error("cannot read {path}: {cause}", path = .0.display(), cause = .1)]
+    Read(std::path::PathBuf, std::io::Error),
 
     #[error("configuration error: {0}")]
     Config(String),

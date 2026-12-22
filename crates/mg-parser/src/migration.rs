@@ -47,7 +47,7 @@ impl MigrationInput {
 }
 
 pub fn load_migration(path: &Path, database: DatabaseKind) -> Result<MigrationInput> {
-    let content = std::fs::read_to_string(path).map_err(Error::Io)?;
+    let content = std::fs::read_to_string(path).map_err(|e| Error::Read(path.to_path_buf(), e))?;
     // Some editors save a byte order mark, which is not part of the SQL.
     let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
     Ok(MigrationInput::from_sql(

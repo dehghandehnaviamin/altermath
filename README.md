@@ -18,6 +18,12 @@ cargo install --git https://github.com/dehghandehnaviamin/migration_guard migrat
 
 This needs Rust 1.88 or newer. Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/migration_guard/releases).
 
+The macOS binaries are not notarized by Apple, so macOS may block one that was downloaded with a browser. After checking the file against its `.sha256`, remove the download mark in the unpacked folder:
+
+```bash
+xattr -d com.apple.quarantine migration_guard
+```
+
 ## Quick Start
 
 ```bash

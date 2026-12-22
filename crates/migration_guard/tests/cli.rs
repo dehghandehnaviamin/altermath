@@ -71,6 +71,34 @@ fn ci_rejects_missing_paths_and_empty_directories() {
 }
 
 #[test]
+fn unreadable_files_are_named_once_with_the_cause() {
+    let dir = workdir("unreadable");
+    std::fs::create_dir(dir.join("sql")).unwrap();
+    write(&dir, "sql/1.sql", "SELECT 1;");
+    std::fs::write(dir.join("sql/2.sql"), b"SELECT '\xff';").unwrap();
+
+    for (args, file) in [
+        (vec!["analyze", "missing.sql"], "missing.sql"),
+        (vec!["ci", "missing.sql"], "missing.sql"),
+        (
+            vec!["-c", "missing.toml", "ci", "sql/1.sql"],
+            "missing.toml",
+        ),
+        (vec!["ci", "sql"], "2.sql"),
+    ] {
+        let output = run(&dir, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+
+        let message = stderr(&output);
+        let (start, cause) = message.trim_end().split_once(": cannot read ").unwrap();
+        assert_eq!(start, "error", "{message}");
+        let (path, cause) = cause.split_once(": ").unwrap();
+        assert!(path.ends_with(file), "{message}");
+        assert!(!cause.is_empty() && !cause.contains(": "), "{message}");
+    }
+}
+
+#[test]
 fn ci_reports_every_failing_path() {
     let dir = workdir("ci_all_paths");
     write(&dir, "1.sql", "DROP TABLE a;");
