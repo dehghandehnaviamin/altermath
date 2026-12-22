@@ -1,6 +1,6 @@
 use mg_core::DatabaseKind;
-use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::dialect::Dialect;
+use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 pub fn dialect_for(kind: DatabaseKind) -> Box<dyn Dialect> {
     match kind {

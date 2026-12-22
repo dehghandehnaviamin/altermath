@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-use crate::types::DatabaseKind;
+use crate::finding::Finding;
+use crate::rules::{find_rule, RULES};
+use crate::types::{DatabaseKind, Severity};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -16,19 +19,8 @@ pub struct Config {
     pub theme: ThemeConfig,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            database: DatabaseConfig::default(),
-            rules: RulesConfig::default(),
-            output: OutputConfig::default(),
-            ci: CiConfig::default(),
-            theme: ThemeConfig::default(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     #[serde(default = "default_dialect")]
     pub dialect: String,
@@ -56,6 +48,7 @@ impl DatabaseConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RulesConfig {
     #[serde(default = "default_true")]
     pub disallow_drop_table: bool,
@@ -91,11 +84,45 @@ impl Default for RulesConfig {
     }
 }
 
+impl RulesConfig {
+    /// Drops ignored findings and applies severity overrides.
+    pub fn apply(&self, findings: &mut Vec<Finding>) -> crate::Result<()> {
+        findings.retain(|f| !self.ignore_rules.contains(&f.rule_id));
+        for finding in findings {
+            if let Some(severity) = self.severity_overrides.get(&finding.rule_id) {
+                finding.severity = severity.parse().map_err(crate::Error::Config)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for rule in self
+            .ignore_rules
+            .iter()
+            .chain(self.severity_overrides.keys())
+        {
+            if find_rule(rule).is_none() {
+                let known: Vec<_> = RULES.iter().map(|r| r.id).collect();
+                return Err(format!(
+                    "unknown rule `{rule}` (known rules: {})",
+                    known.join(", ")
+                ));
+            }
+        }
+        for severity in self.severity_overrides.values() {
+            severity.parse::<Severity>()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputConfig {
     #[serde(default = "default_format")]
     pub format: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub color: bool,
     #[serde(default)]
     pub verbose: bool,
@@ -116,11 +143,14 @@ impl Default for OutputConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CiConfig {
     #[serde(default = "default_fail_on")]
     pub fail_on: String,
-    #[serde(default)]
-    pub max_risk_score: Option<u32>,
+    /// Lowest acceptable score, where 100 is the safest. Called
+    /// `max_risk_score` before 1.0.
+    #[serde(default, alias = "max_risk_score")]
+    pub min_safety_score: Option<u32>,
 }
 
 fn default_fail_on() -> String {
@@ -131,12 +161,13 @@ impl Default for CiConfig {
     fn default() -> Self {
         Self {
             fail_on: "high".to_string(),
-            max_risk_score: None,
+            min_safety_score: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeConfig {
     #[serde(default = "default_theme")]
     pub name: String,
@@ -157,18 +188,42 @@ impl Default for ThemeConfig {
 impl Config {
     pub fn load(path: &std::path::Path) -> crate::Result<Self> {
         let content = std::fs::read_to_string(path).map_err(crate::Error::Io)?;
-        toml::from_str(&content)
-            .map_err(|e| crate::Error::Config(format!("failed to parse {}: {e}", path.display())))
+        let config: Self = toml::from_str(&content).map_err(|e| {
+            crate::Error::Config(format!("failed to parse {}: {e}", path.display()))
+        })?;
+        config
+            .validate()
+            .map_err(|e| crate::Error::Config(format!("invalid {}: {e}", path.display())))?;
+        Ok(config)
     }
 
-    pub fn discover() -> Option<Self> {
+    fn validate(&self) -> Result<(), String> {
+        self.database.dialect.parse::<DatabaseKind>()?;
+        self.ci.fail_on.parse::<Severity>()?;
+        self.rules.validate()
+    }
+
+    /// Settings that are present but have no effect in this version.
+    pub fn unsupported_settings(&self) -> Vec<&'static str> {
+        let mut settings = Vec::new();
+        if self.database.connection_url.is_some() {
+            settings.push("database.connection_url");
+        }
+        if self.rules.max_lock_seconds.is_some() {
+            settings.push("rules.max_lock_seconds");
+        }
+        settings
+    }
+
+    /// Loads the configuration file from the working directory, if there is one.
+    pub fn discover() -> crate::Result<Option<Self>> {
         let candidates = ["migration_guard.toml", ".migration_guard.toml"];
         for name in candidates {
             let path = std::path::Path::new(name);
             if path.exists() {
-                return Self::load(path).ok();
+                return Self::load(path).map(Some);
             }
         }
-        None
+        Ok(None)
     }
 }

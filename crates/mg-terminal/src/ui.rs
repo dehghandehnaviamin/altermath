@@ -1,3 +1,4 @@
+use mg_core::text::truncate;
 use mg_core::Severity;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -27,21 +28,19 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let decision = app.report.deployment_recommendation.as_str();
     let score = app.report.score.overall;
 
-    let header = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled("migration_guard", Style::default().fg(Color::Cyan).bold()),
-            Span::raw("  "),
-            Span::styled(
-                app.report.database.as_str(),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::raw("    "),
-            Span::styled(
-                format!("{decision} {score}"),
-                Style::default().fg(decision_color(&app.report.deployment_recommendation)),
-            ),
-        ]),
-    ])
+    let header = Paragraph::new(vec![Line::from(vec![
+        Span::styled("migration_guard", Style::default().fg(Color::Cyan).bold()),
+        Span::raw("  "),
+        Span::styled(
+            app.report.database.as_str(),
+            Style::default().fg(Color::DarkGray),
+        ),
+        Span::raw("    "),
+        Span::styled(
+            format!("{decision} · safety score {score}/100"),
+            Style::default().fg(decision_color(&app.report.deployment_recommendation)),
+        ),
+    ])])
     .block(
         Block::default()
             .borders(Borders::BOTTOM)
@@ -53,7 +52,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(22), Constraint::Min(30), Constraint::Length(40)])
+        .constraints([
+            Constraint::Length(22),
+            Constraint::Min(30),
+            Constraint::Length(40),
+        ])
         .split(area);
 
     draw_sidebar(frame, chunks[0], app);
@@ -62,35 +65,26 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
-    let items: Vec<ListItem> = app
-        .views
+    let items: Vec<ListItem> = View::ALL
         .iter()
-        .enumerate()
-        .map(|(i, view)| {
-            let name = match view {
-                View::Overview => "Overview",
-                View::Findings => "Findings",
-                View::Breaking => "Breaking",
-                View::Performance => "Performance",
-                View::Locks => "Locks",
-                View::Rollback => "Rollback",
-                View::Recommendations => "Recommendations",
-                View::Summary => "Summary",
-            };
-            let style = if i == app.sidebar_index {
+        .map(|view| {
+            let style = if *view == app.view() {
                 Style::default()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Gray)
             };
-            ListItem::new(Line::from(Span::styled(format!("  {name}"), style)))
+            ListItem::new(Line::from(Span::styled(
+                format!("  {}", view.name()),
+                style,
+            )))
         })
         .collect();
 
     let sidebar = List::new(items).block(
         Block::default()
-            .title(" Navigation ")
+            .title(" Views ")
             .borders(Borders::RIGHT)
             .border_style(Style::default().fg(Color::DarkGray)),
     );
@@ -114,7 +108,7 @@ fn draw_findings_list(frame: &mut Frame, area: Rect, app: &App) {
     let title = if app.search_active {
         format!(" Findings — /{} ", app.search)
     } else {
-        format!(" {} ({}) ", app.view_name(), findings.len())
+        format!(" {} ({}) ", app.view().name(), findings.len())
     };
 
     let list = List::new(items).block(
@@ -141,6 +135,14 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(severity_color(finding.severity)).bold(),
             )),
             Line::from(""),
+            Line::from(vec![
+                Span::styled("Rule: ", Style::default().fg(Color::DarkGray)),
+                Span::raw(&finding.rule_id),
+            ]),
+            Line::from(vec![
+                Span::styled("Location: ", Style::default().fg(Color::DarkGray)),
+                Span::raw(finding.location().unwrap_or_default()),
+            ]),
             Line::from(vec![
                 Span::styled("Severity: ", Style::default().fg(Color::DarkGray)),
                 Span::raw(finding.severity.as_str()),
@@ -174,24 +176,25 @@ fn draw_detail_panel(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw(&finding.estimated_lock),
             ]),
             Line::from(""),
-            Line::from(Span::styled("SQL", Style::default().fg(Color::DarkGray).bold())),
+            Line::from(Span::styled(
+                "SQL",
+                Style::default().fg(Color::DarkGray).bold(),
+            )),
             Line::from(Span::styled(
                 &finding.sql_statement,
                 Style::default().fg(Color::Green),
             )),
         ])
     } else {
-        Text::from("Select a finding to view details.")
+        Text::from("No findings in this view.")
     };
 
-    let detail = Paragraph::new(content)
-        .wrap(Wrap { trim: true })
-        .block(
-            Block::default()
-                .title(" Details ")
-                .borders(Borders::NONE)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+    let detail = Paragraph::new(content).wrap(Wrap { trim: true }).block(
+        Block::default()
+            .title(" Details ")
+            .borders(Borders::NONE)
+            .border_style(Style::default().fg(Color::DarkGray)),
+    );
     frame.render_widget(detail, area);
 }
 
@@ -199,7 +202,7 @@ fn draw_status_bar(frame: &mut Frame, area: Rect, app: &App) {
     let hints = if app.search_active {
         "Type to search · Enter confirm · Esc cancel"
     } else {
-        "j/k navigate · Tab panels · / search · q quit · ? help"
+        "j/k navigate · Tab view · / search · q quit"
     };
 
     let bar = Paragraph::new(Line::from(vec![
@@ -230,13 +233,5 @@ fn decision_color(rec: &mg_core::DeploymentRecommendation) -> Color {
         ManualReviewRequired => Color::Yellow,
         HighRisk => Color::Rgb(255, 140, 0),
         DoNotDeploy => Color::Red,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mg-analysis"
-description = "Lock, rollback, compatibility, and zero-downtime analysis"
+description = "Rollback and zero-downtime analysis (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

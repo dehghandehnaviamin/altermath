@@ -1,0 +1,52 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). [docs/output.md](docs/output.md) describes what is covered by it. The `mg-*` crates are internal and are not covered.
+
+## [Unreleased]
+
+## [1.0.0-beta.1]
+
+### Added
+
+- Rules for constraints, `SET NOT NULL`, renames, partitions, types, table rewrites, maintenance commands, and removed schemas, views and other objects. [docs/rules.md](docs/rules.md) lists all rules.
+- Rules that follow the behaviour of MySQL, MariaDB and SQLite.
+- File and line for every finding, a stable `rule_id` and a stable `id`.
+- `rollback` in the JSON report, with the SQL that undoes the migration.
+- `schema_version` in the JSON report.
+- `ci --sarif`, a GitHub Action, and a pre-commit hook.
+- Annotations on the changed lines when `ci` runs in GitHub Actions.
+- `compare` finds changed defaults, constraints, views and index definitions.
+- `--verbose` shows locks, impact and safer alternatives.
+- Binaries for Linux, macOS and Windows.
+
+### Changed
+
+- A statement that cannot be parsed is reported as `unparsed-statement`. It used to stop the analysis.
+- Tables created in the same file are no longer reported.
+- The score is called safety score, since 100 is the safest. `ci.max_risk_score` is now `ci.min_safety_score`; the old name still works.
+- Errors exit with 2, and failed checks with 1.
+- Unknown keys in the configuration file are errors.
+- `--dialect`, `--format` and `--fail-on` take precedence over the configuration file only when they are given.
+- The JSON report no longer has `score.safety` and `zero_downtime.forward_compatible`.
+- SARIF results use the rule ID as `ruleId`.
+- The minimum Rust version is 1.88.
+
+### Removed
+
+- `--database`, which had no effect.
+- The `rollback-concern` finding. Its content is now in `rollback`.
+
+### Fixed
+
+- The configuration file was ignored in large parts.
+- `analyze` and `ci` ignored all but the first path or stopped at the first failure.
+- Long SQL with non-ASCII text crashed the terminal output.
+- Findings were counted twice by `compare`.
+
+## [0.1.0]
+
+First version, not published.
+
+[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.1...HEAD
+[1.0.0-beta.1]: https://github.com/dehghandehnaviamin/migration_guard/releases/tag/v1.0.0-beta.1
+[0.1.0]: https://github.com/dehghandehnaviamin/migration_guard/commits/main

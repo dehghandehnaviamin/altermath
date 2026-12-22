@@ -1,6 +1,6 @@
 [package]
 name = "mg-parser"
-description = "SQL parsing and migration extraction for migration_guard"
+description = "SQL parsing and migration extraction (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,4 @@ rust-version.workspace = true
 [dependencies]
 mg-core = { workspace = true }
 sqlparser = { workspace = true }
-serde = { workspace = true }
 walkdir = { workspace = true }
-glob = { workspace = true }
-regex = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }

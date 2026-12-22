@@ -1,71 +1,109 @@
-use mg_engine::AnalysisPipeline;
-use mg_parser::{load_migration, load_migrations_from_dir};
-use mg_core::Severity;
+use std::path::{Path, PathBuf};
 
-pub fn run(
-    config: &mg_core::Config,
-    paths: Vec<std::path::PathBuf>,
-    fail_on: &str,
-) -> anyhow::Result<i32> {
+use mg_core::{AnalysisReport, Config, DeploymentRecommendation, Finding, Severity};
+use mg_engine::AnalysisPipeline;
+use mg_report::to_sarif;
+
+use crate::commands::{load_path, write_file};
+
+/// Checks every path on its own and returns whether all of them pass.
+pub fn run(config: &Config, paths: &[PathBuf], sarif_path: Option<&Path>) -> anyhow::Result<bool> {
     let database = config.database.kind();
+    let threshold: Severity = config.ci.fail_on.parse().map_err(anyhow::Error::msg)?;
     let pipeline = AnalysisPipeline::new(config.clone());
 
-    for path in paths {
-        let input = if path.is_dir() {
-            load_migrations_from_dir(&path, database)?
-        } else {
-            load_migration(&path, database)?
-        };
+    // Analyze everything first, so an unreadable path fails before any output.
+    let reports = paths
+        .iter()
+        .map(|path| Ok(pipeline.analyze(&load_path(path, database)?)?))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if let Some(path) = sarif_path {
+        write_file(path, &to_sarif(&reports)?)?;
+    }
 
-        let report = pipeline.analyze(&input)?;
-
+    let mut passed = true;
+    for (path, report) in paths.iter().zip(&reports) {
         println!(
-            "{}: {} — score {} — {} findings",
+            "{}: {} — safety score {} — {} finding(s)",
             path.display(),
             report.deployment_recommendation.as_str(),
             report.score.overall,
             report.findings.len()
         );
-
-        let threshold = match fail_on.to_lowercase().as_str() {
-            "critical" => Severity::Critical,
-            "high" => Severity::High,
-            "medium" => Severity::Medium,
-            "low" => Severity::Low,
-            _ => Severity::High,
-        };
-
-        let failed = report.findings.iter().any(|f| {
-            severity_rank(f.severity) >= severity_rank(threshold)
-        });
-
-        if failed || report.score.overall < config.ci.max_risk_score.unwrap_or(0) {
-            eprintln!(
-                "CI check failed: migration exceeds {} threshold",
-                fail_on
+        for finding in &report.findings {
+            println!(
+                "  {} {} — {} [{}]",
+                finding.severity.as_str(),
+                finding.location().unwrap_or_default(),
+                finding.title,
+                finding.rule_id
             );
-            return Ok(1);
+            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+                println!("{}", annotation(finding, is_blocking(finding, threshold)));
+            }
         }
 
-        if matches!(
-            report.deployment_recommendation,
-            mg_core::DeploymentRecommendation::DoNotDeploy
-        ) {
-            eprintln!("CI check failed: deployment recommendation is DO NOT DEPLOY");
-            return Ok(1);
+        let reasons = failures(report, threshold, config.ci.min_safety_score);
+        if !reasons.is_empty() {
+            passed = false;
+            eprintln!(
+                "CI check failed for {}: {}",
+                path.display(),
+                reasons.join("; ")
+            );
         }
     }
 
-    println!("CI check passed");
-    Ok(0)
+    if passed {
+        println!("CI check passed");
+    }
+    Ok(passed)
 }
 
-fn severity_rank(s: Severity) -> u8 {
-    match s {
-        Severity::Critical => 5,
-        Severity::High => 4,
-        Severity::Medium => 3,
-        Severity::Low => 2,
-        Severity::Info => 1,
+fn is_blocking(finding: &Finding, threshold: Severity) -> bool {
+    finding.severity.weight() >= threshold.weight()
+}
+
+fn failures(report: &AnalysisReport, threshold: Severity, min_score: Option<u32>) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let blocking = report
+        .findings
+        .iter()
+        .filter(|f| is_blocking(f, threshold))
+        .count();
+    if blocking > 0 {
+        reasons.push(format!(
+            "{blocking} finding(s) at or above {} severity",
+            threshold.as_str().to_lowercase()
+        ));
     }
+    let score = report.score.overall;
+    if let Some(min_score) = min_score.filter(|min| score < *min) {
+        reasons.push(format!(
+            "safety score {score} is below the required {min_score}"
+        ));
+    }
+    if report.deployment_recommendation == DeploymentRecommendation::DoNotDeploy {
+        reasons.push("deployment recommendation is DO NOT DEPLOY".to_string());
+    }
+    reasons
+}
+
+/// Workflow command that makes GitHub show the finding next to the line.
+fn annotation(finding: &Finding, blocking: bool) -> String {
+    let data = |text: &str| {
+        text.replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A")
+    };
+    let property = |text: &str| data(text).replace(':', "%3A").replace(',', "%2C");
+    format!(
+        "::{} file={},line={},title={}::{} {}",
+        if blocking { "error" } else { "warning" },
+        property(finding.file.as_deref().unwrap_or_default()),
+        finding.line.unwrap_or(1),
+        property(&finding.title),
+        data(&finding.description),
+        data(&finding.recommendation)
+    )
 }

@@ -23,11 +23,10 @@ impl Advisor {
             steps.push("4. Deploy migration during normal maintenance window".into());
         }
 
-        if findings
-            .iter()
-            .any(|f| f.severity == Severity::Critical)
-        {
-            steps.push("⚠ Critical risks detected — obtain explicit approval before proceeding".into());
+        if findings.iter().any(|f| f.severity == Severity::Critical) {
+            steps.push(
+                "⚠ Critical risks detected — obtain explicit approval before proceeding".into(),
+            );
         }
 
         let prerequisites = vec![

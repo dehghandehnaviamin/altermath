@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use mg_core::{DatabaseKind, Error, Result};
 use walkdir::WalkDir;
 
-use crate::extractor::{extract_statements, split_sql_statements, ParsedStatement};
+use crate::extractor::{extract_statements, ParsedStatement};
 
 #[derive(Debug, Clone)]
 pub struct MigrationInput {
@@ -12,84 +12,76 @@ pub struct MigrationInput {
     pub source: String,
 }
 
+impl MigrationInput {
+    /// Parses SQL held in memory; `source` is used as its file name.
+    pub fn from_sql(sql: &str, database: DatabaseKind, source: impl Into<String>) -> Self {
+        let source = source.into();
+        let mut statements = extract_statements(sql, database);
+        for statement in &mut statements {
+            statement.file = Some(source.clone());
+        }
+        Self {
+            database,
+            statements,
+            source,
+        }
+    }
+
+    /// Joins several inputs into one, in order.
+    pub fn merge(database: DatabaseKind, inputs: Vec<Self>) -> Self {
+        let mut statements = Vec::new();
+        let mut sources = Vec::new();
+        for input in inputs {
+            sources.push(input.source);
+            statements.extend(input.statements);
+        }
+        for (index, statement) in statements.iter_mut().enumerate() {
+            statement.index = index;
+        }
+        Self {
+            database,
+            statements,
+            source: sources.join(", "),
+        }
+    }
+}
+
 pub fn load_migration(path: &Path, database: DatabaseKind) -> Result<MigrationInput> {
     let content = std::fs::read_to_string(path).map_err(Error::Io)?;
-    let source = path.display().to_string();
-    let raw = split_sql_statements(&content);
-    let mut statements = Vec::new();
-
-    for (index, sql) in raw.into_iter().enumerate() {
-        let mut parsed = extract_statements(&sql, database)?;
-        for stmt in parsed.iter_mut() {
-            stmt.index = index;
-            stmt.file = Some(source.clone());
-        }
-        statements.extend(parsed);
-    }
-
-    Ok(MigrationInput {
+    // Some editors save a byte order mark, which is not part of the SQL.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    Ok(MigrationInput::from_sql(
+        content,
         database,
-        statements,
-        source,
-    })
+        path.display().to_string(),
+    ))
 }
 
+/// Loads every `.sql` file under `dir`, ordered by path.
 pub fn load_migrations_from_dir(dir: &Path, database: DatabaseKind) -> Result<MigrationInput> {
-    let mut all_statements = Vec::new();
-    let mut sources = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in WalkDir::new(dir) {
+        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+        let is_sql = entry
+            .path()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("sql"));
+        if is_sql && entry.file_type().is_file() {
+            files.push(entry.into_path());
+        }
+    }
 
-    let mut files: Vec<PathBuf> = WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_type().is_file()
-                && matches!(
-                    e.path().extension().and_then(|s| s.to_str()),
-                    Some("sql") | Some("SQL")
-                )
-        })
-        .map(|e| e.into_path())
-        .collect();
+    if files.is_empty() {
+        return Err(Error::Other(format!(
+            "no .sql files found in {}",
+            dir.display()
+        )));
+    }
 
     files.sort();
-
-    for path in files {
-        let input = load_migration(&path, database)?;
-        sources.push(input.source.clone());
-        all_statements.extend(input.statements);
-    }
-
-    Ok(MigrationInput {
-        database,
-        statements: all_statements,
-        source: sources.join(", "),
-    })
-}
-
-pub fn load_from_strings(
-    before: &str,
-    after: &str,
-    database: DatabaseKind,
-) -> Result<(MigrationInput, MigrationInput)> {
-    let before_input = load_from_string(before, database, "before.sql")?;
-    let after_input = load_from_string(after, database, "after.sql")?;
-    Ok((before_input, after_input))
-}
-
-fn load_from_string(content: &str, database: DatabaseKind, name: &str) -> Result<MigrationInput> {
-    let raw = split_sql_statements(content);
-    let mut statements = Vec::new();
-    for (index, sql) in raw.into_iter().enumerate() {
-        let mut parsed = extract_statements(&sql, database)?;
-        for stmt in parsed.iter_mut() {
-            stmt.index = index;
-            stmt.file = Some(name.to_string());
-        }
-        statements.extend(parsed);
-    }
-    Ok(MigrationInput {
-        database,
-        statements,
-        source: name.to_string(),
-    })
+    let inputs = files
+        .iter()
+        .map(|path| load_migration(path, database))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(MigrationInput::merge(database, inputs))
 }

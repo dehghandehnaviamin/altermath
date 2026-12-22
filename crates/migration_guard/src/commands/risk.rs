@@ -1,13 +1,16 @@
-use mg_engine::AnalysisPipeline;
-use mg_parser::load_migration;
+use std::path::Path;
 
-pub fn run(config: &mg_core::Config, path: &std::path::Path) -> anyhow::Result<()> {
-    let input = load_migration(path, config.database.kind())?;
-    let pipeline = AnalysisPipeline::new(config.clone());
-    let report = pipeline.analyze(&input)?;
+use mg_core::Config;
+use mg_engine::AnalysisPipeline;
+
+use crate::commands::load_path;
+
+pub fn run(config: &Config, path: &Path) -> anyhow::Result<()> {
+    let input = load_path(path, config.database.kind())?;
+    let report = AnalysisPipeline::new(config.clone()).analyze(&input)?;
 
     println!(
-        "Risk Score: {} / 100",
+        "Safety Score: {} / 100 (100 = safest)",
         report.score.overall
     );
     println!("Deployment: {}", report.deployment_recommendation.as_str());
@@ -18,14 +21,13 @@ pub fn run(config: &mg_core::Config, path: &std::path::Path) -> anyhow::Result<(
         report.statistics.high_count
     );
 
-    if report.findings.is_empty() {
-        println!("Status: SAFE");
-    } else {
+    let mut findings: Vec<_> = report.findings.iter().collect();
+    findings.sort_by_key(|f| std::cmp::Reverse(f.severity.weight()));
+    if !findings.is_empty() {
         println!("\nTop risks:");
-        for finding in report.findings.iter().take(5) {
-            println!("  [{}] {}", finding.severity.as_str(), finding.title);
-        }
     }
-
+    for finding in findings.iter().take(5) {
+        println!("  [{}] {}", finding.severity.as_str(), finding.title);
+    }
     Ok(())
 }

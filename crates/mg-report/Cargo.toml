@@ -1,6 +1,6 @@
 [package]
 name = "mg-report"
-description = "Report export formats for migration_guard"
+description = "Report export formats (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

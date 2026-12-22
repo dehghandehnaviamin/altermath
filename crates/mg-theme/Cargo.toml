@@ -1,6 +1,6 @@
 [package]
 name = "mg-theme"
-description = "Color themes for migration_guard TUI and HTML reports"
+description = "Color themes (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

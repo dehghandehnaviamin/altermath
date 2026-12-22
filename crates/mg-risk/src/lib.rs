@@ -1,6 +1,8 @@
 //! Risk detection engine with database-aware rules.
 
-pub mod engine;
-pub mod rules;
+mod engine;
+mod fallback;
+mod rules;
+mod scope;
 
 pub use engine::RiskEngine;

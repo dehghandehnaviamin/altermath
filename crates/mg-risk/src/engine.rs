@@ -1,115 +1,128 @@
-use mg_core::{
-    DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity,
-};
+use std::collections::HashSet;
+
+use mg_core::{DatabaseKind, Finding, RulesConfig};
+use mg_parser::words::{contains_phrase, scan_words, Literals};
 use mg_parser::ParsedStatement;
-use sqlparser::ast::{ObjectName, Statement};
+use sqlparser::ast::{AlterTableOperation, Statement};
 
-use crate::rules::{
-    analyze_alter_table, analyze_create_index, analyze_delete, analyze_drop,
-    analyze_truncate, analyze_update,
-};
+use crate::rules::{self, object_name};
+use crate::scope::{FileState, Scope};
 
+/// Applies every rule to a list of statements.
 pub struct RiskEngine {
     database: DatabaseKind,
-    config: mg_core::RulesConfig,
+    config: RulesConfig,
 }
 
 impl RiskEngine {
-    pub fn new(database: DatabaseKind, config: mg_core::RulesConfig) -> Self {
+    pub fn new(database: DatabaseKind, config: RulesConfig) -> Self {
         Self { database, config }
     }
 
+    /// Files are judged independently: a table created by one migration is in
+    /// use by the time the next one runs.
     pub fn analyze_statements(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
         let mut findings = Vec::new();
-
-        for stmt in statements {
-            findings.extend(self.analyze_statement(stmt));
+        let mut rest = statements;
+        while let Some(first) = rest.first() {
+            let len = rest.iter().take_while(|s| s.file == first.file).count();
+            let (file, others) = rest.split_at(len);
+            findings.extend(self.analyze_file(file));
+            rest = others;
         }
-
         findings
     }
 
-    fn analyze_statement(&self, parsed: &ParsedStatement) -> Vec<Finding> {
-        let sql_upper = parsed.sql.to_uppercase();
-        let is_concurrent = sql_upper.contains("CONCURRENTLY");
-
-        match &parsed.statement {
-            Statement::Drop {
-                object_type,
-                names,
-                ..
-            } => analyze_drop(parsed, object_type, names, self.database, &self.config),
-            Statement::Truncate { table_names, .. } => {
-                let names: Vec<ObjectName> =
-                    table_names.iter().map(|t| t.name.clone()).collect();
-                analyze_truncate(parsed, &names, self.database, &self.config)
+    fn analyze_file(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
+        let mut state = FileState {
+            replaced: replaced_tables(statements),
+            ..FileState::default()
+        };
+        let mut findings = Vec::new();
+        for parsed in statements {
+            let scope = Scope {
+                database: self.database,
+                config: &self.config,
+                file: &state,
+            };
+            for mut finding in rules::analyze(&scope, parsed) {
+                finding.database = self.database;
+                finding.sql_statement = parsed.sql.clone();
+                finding.migration_step = parsed.index;
+                finding.file = parsed.file.clone();
+                finding.line = parsed.line;
+                findings.push(finding);
             }
-            Statement::Delete(delete) => {
-                analyze_delete(parsed, delete.selection.as_ref(), self.database)
-            }
-            Statement::Update { selection, .. } => {
-                analyze_update(parsed, selection.as_ref(), self.database)
-            }
-            Statement::AlterTable {
-                name,
-                operations,
-                ..
-            } => analyze_alter_table(parsed, name, operations, self.database),
-            Statement::CreateIndex(create_index) => analyze_create_index(
-                parsed,
-                create_index.name.as_ref(),
-                &create_index.table_name,
-                create_index.unique,
-                is_concurrent || create_index.concurrently,
-                self.database,
-                &self.config,
-            ),
-            _ => {
-                if sql_upper.contains("DROP COLUMN") {
-                    schema_change_findings(parsed, self.database)
-                } else {
-                    Vec::new()
-                }
-            }
+            update_state(&mut state, parsed);
         }
+        findings
     }
 }
 
-fn schema_change_findings(parsed: &ParsedStatement, database: DatabaseKind) -> Vec<Finding> {
-    vec![Finding::builder()
-        .severity(Severity::Critical)
-        .category(RiskCategory::DataLoss)
-        .database(database)
-        .sql_statement(parsed.sql.clone())
-        .migration_step(parsed.index)
-        .title("DROP COLUMN detected")
-        .description(
-            "Removing a column permanently destroys data stored in that column.",
-        )
-        .technical_explanation(
-            "DROP COLUMN removes the column definition and all row values. \
-             PostgreSQL may rewrite the entire table, acquiring an ACCESS EXCLUSIVE lock.",
-        )
-        .operational_impact("Table may be locked for the duration of a full table rewrite.")
-        .production_impact(
-            "Applications reading or writing the column will fail immediately after deployment.",
-        )
-        .estimated_lock("Heavy to Exclusive — seconds to hours depending on table size")
-        .estimated_runtime("Proportional to table row count and width")
-        .rollback_difficulty(RollbackDifficulty::Impossible)
-        .safer_alternative(
-            "1. Stop writing to the column in application code\n\
-             2. Deploy application changes\n\
-             3. Verify column is unused\n\
-             4. Remove column in a later migration with backup",
-        )
-        .recommendation(
-            "Use the expand/contract pattern: deprecate the column, deploy, then remove in a follow-up release.",
-        )
-        .documentation_url(
-            "https://www.postgresql.org/docs/current/ddl-alter.html#DDL-ALTER-REMOVING-COLUMN",
-        )
-        .confidence(0.95)
-        .probability(1.0)
-        .build()]
+fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
+    if let Some(table) = created_table(parsed) {
+        state.created.insert(table);
+    }
+
+    let words = scan_words(&parsed.sql, Literals::Skip);
+    let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
+    match upper.first().map(String::as_str) {
+        Some("CREATE") => {
+            // CREATE TYPE name, CREATE VIEW name and so on, but not the
+            // forms that may leave an existing object in place.
+            let kind = upper.get(1).map_or("", String::as_str);
+            if ["TYPE", "VIEW", "SEQUENCE", "DOMAIN"].contains(&kind)
+                && !contains_phrase(&upper, &["IF", "NOT", "EXISTS"])
+            {
+                state.created.extend(words.get(2).map(|w| w.text.clone()));
+            }
+        }
+        Some("BEGIN") => state.in_transaction = true,
+        Some("START") if contains_phrase(&upper, &["START", "TRANSACTION"]) => {
+            state.in_transaction = true;
+        }
+        Some("COMMIT" | "END") => state.in_transaction = false,
+        // ROLLBACK TO SAVEPOINT stays in the transaction.
+        Some("ROLLBACK") if !upper.iter().any(|w| w == "TO") => state.in_transaction = false,
+        Some("ALTER") => {
+            if let Some(at) = upper.iter().position(|w| w == "VALIDATE") {
+                state.validated.insert(words[at - 1].text.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The table a statement is certain to create.
+fn created_table(parsed: &ParsedStatement) -> Option<String> {
+    match &parsed.statement {
+        Some(Statement::CreateTable(table)) if !table.if_not_exists => {
+            Some(object_name(&table.name))
+        }
+        _ => None,
+    }
+}
+
+/// Names that tables created in the file are renamed to.
+fn replaced_tables(statements: &[ParsedStatement]) -> HashSet<String> {
+    let mut created = HashSet::new();
+    let mut replaced = HashSet::new();
+    for parsed in statements {
+        created.extend(created_table(parsed));
+        let Some(Statement::AlterTable {
+            name, operations, ..
+        }) = &parsed.statement
+        else {
+            continue;
+        };
+        if !created.contains(&object_name(name)) {
+            continue;
+        }
+        for operation in operations {
+            if let AlterTableOperation::RenameTable { table_name } = operation {
+                replaced.insert(object_name(table_name));
+            }
+        }
+    }
+    replaced
 }

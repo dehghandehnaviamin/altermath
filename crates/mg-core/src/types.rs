@@ -32,6 +32,23 @@ impl Severity {
     }
 }
 
+impl std::str::FromStr for Severity {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "critical" => Ok(Self::Critical),
+            "high" => Ok(Self::High),
+            "medium" => Ok(Self::Medium),
+            "low" => Ok(Self::Low),
+            "info" => Ok(Self::Info),
+            _ => Err(format!(
+                "unknown severity `{s}` (expected critical, high, medium, low or info)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RiskCategory {
@@ -88,13 +105,26 @@ impl DatabaseKind {
         }
     }
 
+    /// Lenient lookup: unknown names map to [`DatabaseKind::Generic`].
+    /// Parse with [`std::str::FromStr`] to reject them instead.
     pub fn from_dialect(s: &str) -> Self {
+        s.parse().unwrap_or(Self::Generic)
+    }
+}
+
+impl std::str::FromStr for DatabaseKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "postgres" | "postgresql" | "pg" => Self::PostgreSQL,
-            "mysql" => Self::MySQL,
-            "mariadb" => Self::MariaDB,
-            "sqlite" => Self::SQLite,
-            _ => Self::Generic,
+            "postgres" | "postgresql" | "pg" => Ok(Self::PostgreSQL),
+            "mysql" => Ok(Self::MySQL),
+            "mariadb" => Ok(Self::MariaDB),
+            "sqlite" => Ok(Self::SQLite),
+            "generic" => Ok(Self::Generic),
+            _ => Err(format!(
+                "unknown dialect `{s}` (expected postgresql, mysql, mariadb, sqlite or generic)"
+            )),
         }
     }
 }
@@ -121,7 +151,10 @@ impl DeploymentRecommendation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+/// Ordered from easiest to hardest.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RollbackDifficulty {
     #[default]
@@ -129,17 +162,6 @@ pub enum RollbackDifficulty {
     Manual,
     Partial,
     Impossible,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum LockLevel {
-    #[default]
-    NoLock,
-    LightLock,
-    ModerateLock,
-    HeavyLock,
-    ExclusiveLock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

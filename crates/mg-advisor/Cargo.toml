@@ -1,6 +1,6 @@
 [package]
 name = "mg-advisor"
-description = "Migration recommendations and deployment strategy"
+description = "Migration recommendations and deployment strategy (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

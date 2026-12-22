@@ -1,132 +1,151 @@
-use mg_core::AnalysisReport;
+use mg_core::text::one_line;
+use mg_core::{AnalysisReport, DeploymentRecommendation, Severity};
 
-const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
+const ORANGE: &str = "\x1b[38;5;208m";
 const YELLOW: &str = "\x1b[33m";
 const GREEN: &str = "\x1b[32m";
 const CYAN: &str = "\x1b[36m";
-const MAGENTA: &str = "\x1b[35m";
 
-pub fn render_terminal(report: &AnalysisReport, color: bool) -> String {
-    if color {
-        render_colored(report)
-    } else {
-        render_plain(report)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TerminalStyle {
+    pub color: bool,
+    /// Adds locks, rollback difficulty and safer alternatives.
+    pub verbose: bool,
+}
+
+impl TerminalStyle {
+    fn paint(self, codes: &str, text: &str) -> String {
+        if self.color {
+            format!("{codes}{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
     }
 }
 
-fn render_colored(report: &AnalysisReport) -> String {
-    let mut out = String::new();
-
-    out.push_str(&format!(
-        "\n{BOLD}{CYAN}migration_guard{RESET}  {DIM}{}{RESET}\n",
-        report.database.as_str()
-    ));
-    out.push_str(&format!("{DIM}{}─{}─{RESET}\n", "─".repeat(20), "─".repeat(40)));
-
-    let decision_color = match report.deployment_recommendation {
-        mg_core::DeploymentRecommendation::Safe => GREEN,
-        mg_core::DeploymentRecommendation::SafeWithCaution => CYAN,
-        mg_core::DeploymentRecommendation::ManualReviewRequired => YELLOW,
-        mg_core::DeploymentRecommendation::HighRisk => YELLOW,
-        mg_core::DeploymentRecommendation::DoNotDeploy => RED,
-    };
-
-    out.push_str(&format!(
-        "\n{BOLD}Deployment:{RESET} {decision_color}{}{RESET}\n",
-        report.deployment_recommendation.as_str()
-    ));
-    out.push_str(&format!("{DIM}{}{RESET}\n\n", report.deployment_reasoning));
-
-    let score_color = if report.score.overall >= 90 {
-        GREEN
-    } else if report.score.overall >= 70 {
-        YELLOW
-    } else {
-        RED
-    };
-
-    out.push_str(&format!(
-        "{BOLD}Risk Score:{RESET} {score_color}{}{RESET} / 100  {DIM}(confidence: {:.0}%){RESET}\n\n",
-        report.score.overall,
-        report.score.confidence * 100.0
-    ));
+pub fn render_terminal(report: &AnalysisReport, style: TerminalStyle) -> String {
+    let dim = |text: &str| style.paint(DIM, text);
+    let bold = |text: &str| style.paint(BOLD, text);
+    let mut lines = vec![
+        format!(
+            "{}  {}",
+            style.paint(&format!("{BOLD}{CYAN}"), "migration_guard"),
+            dim(report.database.as_str())
+        ),
+        dim(&"─".repeat(60)),
+        String::new(),
+        format!(
+            "{} {}",
+            bold("Deployment:"),
+            style.paint(
+                decision_color(report.deployment_recommendation),
+                report.deployment_recommendation.as_str()
+            )
+        ),
+        dim(&report.deployment_reasoning),
+        String::new(),
+        format!(
+            "{} {} / 100  {}",
+            bold("Safety Score:"),
+            style.paint(
+                score_color(report.score.overall),
+                &report.score.overall.to_string()
+            ),
+            dim(&format!(
+                "(100 = safest, confidence: {:.0}%)",
+                report.score.confidence * 100.0
+            ))
+        ),
+        String::new(),
+    ];
 
     if report.findings.is_empty() {
-        out.push_str(&format!("{GREEN}✔ No risks detected.{RESET}\n"));
-        return out;
+        lines.push(style.paint(GREEN, "✔ No risks detected."));
+        lines.push(String::new());
+        return lines.join("\n");
     }
 
-    out.push_str(&format!(
-        "{BOLD}Findings ({}){RESET}\n\n",
-        report.findings.len()
-    ));
-
+    lines.push(bold(&format!("Findings ({})", report.findings.len())));
+    lines.push(String::new());
     for finding in &report.findings {
-        let sev_color = severity_color(finding.severity);
-        out.push_str(&format!(
-            "  {sev_color}▲ {}{RESET} {BOLD}{}{RESET}\n",
-            finding.severity.as_str(),
-            finding.title
+        let severity = format!("▲ {}", finding.severity.as_str());
+        lines.push(format!(
+            "  {} {}",
+            style.paint(severity_color(finding.severity), &severity),
+            bold(&finding.title)
         ));
-        out.push_str(&format!("    {DIM}{}{RESET}\n", finding.description));
+        let location = match finding.location() {
+            Some(location) => format!("{location} · {}", finding.rule_id),
+            None => finding.rule_id.clone(),
+        };
+        lines.push(format!("    {}", dim(&location)));
+        lines.push(format!("    {}", finding.description));
+        if style.verbose {
+            for (label, text) in [
+                ("Why", &finding.technical_explanation),
+                ("Lock", &finding.estimated_lock),
+                ("Impact", &finding.production_impact),
+                (
+                    "Safer",
+                    &finding.safer_alternative.replace('\n', "\n           "),
+                ),
+            ] {
+                if !text.is_empty() {
+                    lines.push(format!("    {} {text}", dim(&format!("{label}:"))));
+                }
+            }
+        }
         if !finding.recommendation.is_empty() {
-            out.push_str(&format!(
-                "    {CYAN}→ {}{RESET}\n",
-                finding.recommendation
-            ));
+            let text = format!("→ {}", finding.recommendation);
+            lines.push(format!("    {}", style.paint(CYAN, &text)));
         }
         if !finding.sql_statement.is_empty() {
-            out.push_str(&format!(
-                "    {DIM}SQL: {}{RESET}\n",
-                truncate(&finding.sql_statement, 100)
-            ));
+            let text = format!("SQL: {}", one_line(&finding.sql_statement, 100));
+            lines.push(format!("    {}", dim(&text)));
         }
-        out.push('\n');
+        lines.push(String::new());
     }
 
-    out.push_str(&format!(
-        "{DIM}─── {} critical · {} high · {} medium · {} low ───{RESET}\n",
-        report.statistics.critical_count,
-        report.statistics.high_count,
-        report.statistics.medium_count,
-        report.statistics.low_count
-    ));
-
-    out
+    let statistics = &report.statistics;
+    lines.push(dim(&format!(
+        "─── {} critical · {} high · {} medium · {} low · {} info ───",
+        statistics.critical_count,
+        statistics.high_count,
+        statistics.medium_count,
+        statistics.low_count,
+        statistics.info_count
+    )));
+    lines.push(String::new());
+    lines.join("\n")
 }
 
-fn render_plain(report: &AnalysisReport) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "migration_guard — {}\n\nDeployment: {}\n{}\n\nRisk Score: {} / 100\n\n",
-        report.database.as_str(),
-        report.deployment_recommendation.as_str(),
-        report.deployment_reasoning,
-        report.score.overall
-    ));
-    for f in &report.findings {
-        out.push_str(&format!("[{}] {}\n  {}\n\n", f.severity.as_str(), f.title, f.description));
+fn decision_color(recommendation: DeploymentRecommendation) -> &'static str {
+    match recommendation {
+        DeploymentRecommendation::Safe => GREEN,
+        DeploymentRecommendation::SafeWithCaution => CYAN,
+        DeploymentRecommendation::ManualReviewRequired => YELLOW,
+        DeploymentRecommendation::HighRisk => ORANGE,
+        DeploymentRecommendation::DoNotDeploy => RED,
     }
-    out
 }
 
-fn severity_color(severity: mg_core::Severity) -> &'static str {
+fn score_color(score: u32) -> &'static str {
+    match score {
+        90.. => GREEN,
+        70..=89 => YELLOW,
+        _ => RED,
+    }
+}
+
+fn severity_color(severity: Severity) -> &'static str {
     match severity {
-        mg_core::Severity::Critical => RED,
-        mg_core::Severity::High => "\x1b[38;5;208m",
-        mg_core::Severity::Medium => YELLOW,
-        mg_core::Severity::Low => CYAN,
-        mg_core::Severity::Info => DIM,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
+        Severity::Critical => RED,
+        Severity::High => ORANGE,
+        Severity::Medium => YELLOW,
+        Severity::Low => CYAN,
+        Severity::Info => DIM,
     }
 }

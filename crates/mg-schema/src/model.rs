@@ -1,38 +1,75 @@
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Tables, indexes and views, keyed by name.
+#[derive(Debug, Clone, Default)]
 pub struct Schema {
     pub tables: IndexMap<String, Table>,
     pub indexes: IndexMap<String, IndexDef>,
     pub views: IndexMap<String, ViewDef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Table {
-    pub name: String,
     pub columns: IndexMap<String, Column>,
     pub constraints: Vec<Constraint>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
-    pub name: String,
+    /// Canonical spelling, so `INT` and `integer` compare as equal.
     pub data_type: String,
     pub nullable: bool,
     pub default: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Constraint {
     pub name: Option<String>,
     pub kind: ConstraintKind,
     pub columns: Vec<String>,
-    pub reference_table: Option<String>,
-    pub reference_columns: Vec<String>,
+    /// Referenced table and columns, or the checked expression.
+    pub details: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Constraint {
+    /// Whether both enforce the same thing, whatever their names.
+    pub fn is_equivalent(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.columns == other.columns && self.details == other.details
+    }
+
+    /// Text such as `UNIQUE (email)`.
+    pub fn describe(&self) -> String {
+        let mut text = self.kind.as_str().to_string();
+        if !self.columns.is_empty() {
+            text.push_str(&format!(" ({})", self.columns.join(", ")));
+        }
+        if !self.details.is_empty() {
+            text.push(' ');
+            text.push_str(&self.details);
+        }
+        text
+    }
+
+    /// The given name, or the one PostgreSQL generates.
+    pub fn effective_name(&self, table: &str) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        let table = table.rsplit('.').next().unwrap_or(table);
+        let suffix = match self.kind {
+            ConstraintKind::PrimaryKey => return format!("{table}_pkey"),
+            ConstraintKind::ForeignKey => "fkey",
+            ConstraintKind::Unique => "key",
+            ConstraintKind::Check => "check",
+        };
+        let mut parts = vec![table];
+        parts.extend(self.columns.iter().map(String::as_str));
+        parts.push(suffix);
+        parts.join("_")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstraintKind {
     PrimaryKey,
     ForeignKey,
@@ -40,24 +77,28 @@ pub enum ConstraintKind {
     Check,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl ConstraintKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PrimaryKey => "PRIMARY KEY",
+            Self::ForeignKey => "FOREIGN KEY",
+            Self::Unique => "UNIQUE",
+            Self::Check => "CHECK",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDef {
-    pub name: String,
     pub table: String,
     pub columns: Vec<String>,
     pub unique: bool,
-    pub concurrent: bool,
+    pub method: Option<String>,
+    pub filter: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewDef {
-    pub name: String,
     pub definition: String,
     pub materialized: bool,
-}
-
-impl Schema {
-    pub fn table_names(&self) -> Vec<&str> {
-        self.tables.keys().map(String::as_str).collect()
-    }
 }

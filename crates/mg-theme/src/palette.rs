@@ -12,16 +12,22 @@ pub enum ThemeName {
     Catppuccin,
 }
 
-impl ThemeName {
-    pub fn from_str(s: &str) -> Self {
+impl std::str::FromStr for ThemeName {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "light" => Self::Light,
-            "nord" => Self::Nord,
-            "dracula" => Self::Dracula,
-            "tokyo-night" | "tokyonight" => Self::TokyoNight,
-            "gruvbox" => Self::Gruvbox,
-            "catppuccin" => Self::Catppuccin,
-            _ => Self::Dark,
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            "nord" => Ok(Self::Nord),
+            "dracula" => Ok(Self::Dracula),
+            "tokyo-night" | "tokyonight" => Ok(Self::TokyoNight),
+            "gruvbox" => Ok(Self::Gruvbox),
+            "catppuccin" => Ok(Self::Catppuccin),
+            _ => Err(format!(
+                "unknown theme `{s}` (expected dark, light, nord, dracula, tokyo-night, gruvbox \
+                 or catppuccin)"
+            )),
         }
     }
 }

@@ -1,7 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mg_core::{Config, DatabaseKind};
+use mg_core::{Config, DatabaseKind, Severity};
 
 use crate::commands;
 use crate::doctor;
@@ -18,12 +18,16 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
 
-    #[arg(long, global = true, default_value = "postgresql")]
-    pub dialect: String,
+    /// SQL dialect: postgresql, mysql, mariadb, sqlite or generic
+    /// [default: from the configuration file, else postgresql]
+    #[arg(long, global = true)]
+    pub dialect: Option<DatabaseKind>,
 
+    /// Configuration file [default: migration_guard.toml, if present]
     #[arg(short, long, global = true)]
     pub config: Option<PathBuf>,
 
+    /// Show locks, impact and safer alternatives in the terminal output
     #[arg(short, long, global = true)]
     pub verbose: bool,
 }
@@ -32,17 +36,13 @@ pub struct Cli {
 pub enum Commands {
     /// Analyze migration files or directories
     Analyze {
-        /// SQL file, directory, or connection URL (with --database)
+        /// SQL files or directories, analyzed together
         #[arg(required = true)]
         paths: Vec<PathBuf>,
 
-        /// Database connection URL
+        /// Output format [default: from the configuration file, else terminal]
         #[arg(long)]
-        database: Option<String>,
-
-        /// Output format
-        #[arg(long, default_value = "terminal")]
-        format: OutputFormat,
+        format: Option<OutputFormat>,
 
         /// Open interactive TUI
         #[arg(long)]
@@ -62,41 +62,48 @@ pub enum Commands {
         before: PathBuf,
         after: PathBuf,
 
-        #[arg(long, default_value = "terminal")]
-        format: OutputFormat,
+        /// Output format [default: from the configuration file, else terminal]
+        #[arg(long)]
+        format: Option<OutputFormat>,
     },
 
     /// Generate report from JSON analysis file
     Report {
         input: PathBuf,
         #[arg(long, default_value = "html")]
-        format: ReportFormat,
+        format: OutputFormat,
+        /// File to write instead of standard output
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Explain risks in a single migration file
-    Explain {
-        path: PathBuf,
-    },
+    /// Explain the risks of a migration file or directory in detail
+    Explain { path: PathBuf },
 
-    /// CI mode — exit non-zero on configured risk threshold
+    /// CI mode: exit with 1 when a path is riskier than allowed
     Ci {
+        /// SQL files or directories, each checked on its own
+        #[arg(required = true)]
         paths: Vec<PathBuf>,
-        #[arg(long, default_value = "high")]
-        fail_on: String,
+
+        /// Lowest severity that fails the check: critical, high, medium, low or info
+        /// [default: from the configuration file, else high]
+        #[arg(long)]
+        fail_on: Option<Severity>,
+
+        /// Also write the findings of all paths to a SARIF file
+        #[arg(long)]
+        sarif: Option<PathBuf>,
     },
 
     /// Check installation and configuration
     Doctor,
 
-    /// Quick risk summary for a migration file
-    Risk {
-        path: PathBuf,
-    },
+    /// Quick risk summary for a migration file or directory
+    Risk { path: PathBuf },
 }
 
-#[derive(Clone, ValueEnum)]
+#[derive(Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
     Terminal,
     Json,
@@ -106,26 +113,22 @@ pub enum OutputFormat {
     Csv,
 }
 
-#[derive(Clone, ValueEnum)]
-pub enum ReportFormat {
-    Html,
-    Json,
-    Markdown,
-    Terminal,
-}
-
 impl Cli {
-    pub fn run(self) -> anyhow::Result<()> {
-        let mut config = self
-            .config
-            .as_ref()
-            .map(|p| Config::load(p))
-            .transpose()
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .or_else(Config::discover)
-            .unwrap_or_default();
+    /// Runs the command. `false` means that a check did not pass.
+    pub fn run(self) -> anyhow::Result<bool> {
+        // Doctor reports configuration problems itself.
+        if matches!(self.command, Commands::Doctor) {
+            return doctor::run(self.config.as_deref());
+        }
 
-        config.database.dialect = self.dialect.clone();
+        let mut config = load_config(self.config.as_deref())?.unwrap_or_default();
+        for setting in config.unsupported_settings() {
+            eprintln!("warning: `{setting}` is not supported yet and has no effect");
+        }
+
+        if let Some(dialect) = self.dialect {
+            config.database.dialect = dialect.as_str().to_string();
+        }
         if self.verbose {
             config.output.verbose = true;
         }
@@ -133,19 +136,27 @@ impl Cli {
         match self.command {
             Commands::Analyze {
                 paths,
-                database: db_url,
                 format,
                 tui,
                 html,
                 json,
             } => {
-                commands::analyze::run(&config, paths, db_url, format, tui, html, json)?;
+                let format = resolve_format(format, &config)?;
+                commands::analyze::run(
+                    &config,
+                    &paths,
+                    format,
+                    tui,
+                    html.as_deref(),
+                    json.as_deref(),
+                )?;
             }
             Commands::Compare {
                 before,
                 after,
                 format,
             } => {
+                let format = resolve_format(format, &config)?;
                 commands::compare::run(&config, &before, &after, format)?;
             }
             Commands::Report {
@@ -153,29 +164,47 @@ impl Cli {
                 format,
                 output,
             } => {
-                commands::report::run(&input, format, output)?;
+                commands::report::run(&config, &input, format, output.as_deref())?;
             }
             Commands::Explain { path } => {
                 commands::explain::run(&config, &path)?;
             }
-            Commands::Ci { paths, fail_on } => {
-                let code = commands::ci::run(&config, paths, &fail_on)?;
-                if code != 0 {
-                    std::process::exit(code);
+            Commands::Ci {
+                paths,
+                fail_on,
+                sarif,
+            } => {
+                if let Some(severity) = fail_on {
+                    config.ci.fail_on = severity.as_str().to_lowercase();
                 }
+                return commands::ci::run(&config, &paths, sarif.as_deref());
             }
-            Commands::Doctor => {
-                doctor::run()?;
-            }
+            Commands::Doctor => unreachable!("handled before the configuration is loaded"),
             Commands::Risk { path } => {
                 commands::risk::run(&config, &path)?;
             }
         }
 
-        Ok(())
+        Ok(true)
     }
+}
 
-    pub fn database_kind(&self) -> DatabaseKind {
-        DatabaseKind::from_dialect(&self.dialect)
+/// Loads the given configuration file, or the one in the working directory.
+pub fn load_config(path: Option<&Path>) -> mg_core::Result<Option<Config>> {
+    match path {
+        Some(path) => Config::load(path).map(Some),
+        None => Config::discover(),
+    }
+}
+
+fn resolve_format(format: Option<OutputFormat>, config: &Config) -> anyhow::Result<OutputFormat> {
+    match format {
+        Some(format) => Ok(format),
+        None => OutputFormat::from_str(&config.output.format, true).map_err(|_| {
+            anyhow::anyhow!(
+                "unknown output.format `{}` in the configuration file",
+                config.output.format
+            )
+        }),
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mg-core"
-description = "Core types, configuration, and scoring for migration_guard"
+description = "Core types, configuration, and scoring (internal crate of migration_guard)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,6 @@ rust-version.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-uuid = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 toml = { workspace = true }
 indexmap = { workspace = true }
