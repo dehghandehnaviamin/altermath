@@ -19,12 +19,11 @@ use crate::cli::OutputFormat;
 
 /// Loads a migration file, or every `.sql` file under a directory.
 fn load_path(path: &Path, database: DatabaseKind) -> anyhow::Result<MigrationInput> {
-    let input = if path.is_dir() {
-        load_migrations_from_dir(path, database)
+    Ok(if path.is_dir() {
+        load_migrations_from_dir(path, database)?
     } else {
-        load_migration(path, database)
-    };
-    input.with_context(|| format!("cannot analyze {}", path.display()))
+        load_migration(path, database)?
+    })
 }
 
 fn render(

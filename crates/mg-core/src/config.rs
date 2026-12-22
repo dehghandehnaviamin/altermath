@@ -187,7 +187,8 @@ impl Default for ThemeConfig {
 
 impl Config {
     pub fn load(path: &std::path::Path) -> crate::Result<Self> {
-        let content = std::fs::read_to_string(path).map_err(crate::Error::Io)?;
+        let content =
+            std::fs::read_to_string(path).map_err(|e| crate::Error::Read(path.to_path_buf(), e))?;
         let config: Self = toml::from_str(&content).map_err(|e| {
             crate::Error::Config(format!("failed to parse {}: {e}", path.display()))
         })?;

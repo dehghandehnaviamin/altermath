@@ -1,4 +1,4 @@
-use mg_core::text::one_line;
+use mg_core::text::{escape_control, one_line};
 use mg_core::{AnalysisReport, DeploymentRecommendation, Severity};
 
 const BOLD: &str = "\x1b[1m";
@@ -75,35 +75,40 @@ pub fn render_terminal(report: &AnalysisReport, style: TerminalStyle) -> String 
         lines.push(format!(
             "  {} {}",
             style.paint(severity_color(finding.severity), &severity),
-            bold(&finding.title)
+            bold(&escape_control(&finding.title))
         ));
         let location = match finding.location() {
             Some(location) => format!("{location} · {}", finding.rule_id),
             None => finding.rule_id.clone(),
         };
         lines.push(format!("    {}", dim(&location)));
-        lines.push(format!("    {}", finding.description));
+        lines.push(format!("    {}", escape_control(&finding.description)));
         if style.verbose {
             for (label, text) in [
                 ("Why", &finding.technical_explanation),
                 ("Lock", &finding.estimated_lock),
                 ("Impact", &finding.production_impact),
-                (
-                    "Safer",
-                    &finding.safer_alternative.replace('\n', "\n           "),
-                ),
+                ("Safer", &finding.safer_alternative),
             ] {
                 if !text.is_empty() {
+                    let text = text
+                        .split('\n')
+                        .map(escape_control)
+                        .collect::<Vec<_>>()
+                        .join("\n           ");
                     lines.push(format!("    {} {text}", dim(&format!("{label}:"))));
                 }
             }
         }
         if !finding.recommendation.is_empty() {
-            let text = format!("→ {}", finding.recommendation);
+            let text = format!("→ {}", escape_control(&finding.recommendation));
             lines.push(format!("    {}", style.paint(CYAN, &text)));
         }
         if !finding.sql_statement.is_empty() {
-            let text = format!("SQL: {}", one_line(&finding.sql_statement, 100));
+            let text = format!(
+                "SQL: {}",
+                escape_control(&one_line(&finding.sql_statement, 100))
+            );
             lines.push(format!("    {}", dim(&text)));
         }
         lines.push(String::new());

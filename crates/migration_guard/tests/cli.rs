@@ -71,6 +71,75 @@ fn ci_rejects_missing_paths_and_empty_directories() {
 }
 
 #[test]
+fn unreadable_files_are_named_once_with_the_cause() {
+    let dir = workdir("unreadable");
+    std::fs::create_dir(dir.join("sql")).unwrap();
+    write(&dir, "sql/1.sql", "SELECT 1;");
+    std::fs::write(dir.join("sql/2.sql"), b"SELECT '\xff';").unwrap();
+
+    for (args, file) in [
+        (vec!["analyze", "missing.sql"], Path::new("missing.sql")),
+        (vec!["ci", "missing.sql"], Path::new("missing.sql")),
+        (
+            vec!["-c", "missing.toml", "ci", "sql/1.sql"],
+            Path::new("missing.toml"),
+        ),
+        (vec!["ci", "sql"], &Path::new("sql").join("2.sql")),
+    ] {
+        let output = run(&dir, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+
+        let cause = std::fs::read_to_string(dir.join(file)).unwrap_err();
+        assert_eq!(
+            stderr(&output),
+            format!("error: cannot read {}: {cause}\n", file.display())
+        );
+    }
+}
+
+/// A line that starts with `::` is a command for GitHub Actions.
+fn assert_not_forged(dir: &Path, path: &str) {
+    for command in ["ci", "analyze", "risk"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_migration_guard"))
+            .args([command, path])
+            .current_dir(dir)
+            .env("GITHUB_ACTIONS", "true")
+            .output()
+            .unwrap();
+        let text = stdout(&output) + &stderr(&output);
+        assert!(text.contains(r"\n::error::forged\u{1b}[31m"), "{text}");
+        assert!(!text.contains("\n::error::forged"), "{text}");
+        assert!(!text.contains('\x1b'), "{text}");
+    }
+}
+
+#[test]
+fn names_in_sql_cannot_forge_log_lines() {
+    let dir = workdir("forged_sql");
+    write(&dir, "1.sql", "DROP TABLE \"a\n::error::forged\x1b[31m\";");
+    assert_not_forged(&dir, "1.sql");
+}
+
+/// Windows does not allow such file names.
+#[cfg(unix)]
+#[test]
+fn file_names_cannot_forge_log_lines() {
+    let dir = workdir("forged_file");
+    let name = "a\n::error::forged\x1b[31m.sql";
+
+    std::fs::create_dir(dir.join("unreadable")).unwrap();
+    std::fs::write(dir.join("unreadable").join(name), b"SELECT '\xff';").unwrap();
+    assert_not_forged(&dir, "unreadable");
+
+    std::fs::create_dir(dir.join("readable")).unwrap();
+    write(&dir.join("readable"), name, "DROP TABLE users;");
+    let output = run(&dir, &["ci", "readable"]);
+    assert!(!stdout(&output).contains("\n::error::forged"));
+    let output = run(&dir, &["analyze", "readable"]);
+    assert!(!stdout(&output).contains("\n::error::forged"));
+}
+
+#[test]
 fn ci_reports_every_failing_path() {
     let dir = workdir("ci_all_paths");
     write(&dir, "1.sql", "DROP TABLE a;");
