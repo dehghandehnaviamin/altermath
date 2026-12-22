@@ -5,7 +5,7 @@
 migration_guard reads migration files and reports data loss, long locks, statements that break the running application, and changes that are hard to undo. It explains each problem and suggests a safer way. It works offline and never connects to a database.
 
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite
-- **Rules:** [about 30](docs/rules.md), with the behaviour of each database in mind
+- **Rules:** [about 30](https://dehghandehnaviamin.github.io/migration_guard/#rules), each with an example and a safer way
 - **CI:** exit codes, a GitHub Action, SARIF, and annotations on the lines with findings
 - **Reports:** terminal, interactive TUI, HTML, Markdown, JSON, CSV and SARIF
 - **More:** rollback SQL, zero-downtime analysis and schema comparison

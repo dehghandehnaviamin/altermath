@@ -1,0 +1,769 @@
+# Text and examples for the rule pages. build.py runs migration_guard on every
+# example and stops when the result is not the one stated here.
+#
+# title        page title, as people search for it (at most 60 characters)
+# description  summary for search engines (at most 160 characters)
+# lead         the problem in one or two sentences
+# risky        SQL that must trigger the rule
+# steps        the safer way. A step with `sql` must not trigger the rule,
+#              unless `reported` names the severity it is still reported with
+
+# --- Data loss ---------------------------------------------------------------
+
+[drop-table]
+group = "data"
+title = "DROP TABLE in a migration: how to do it safely"
+description = "DROP TABLE deletes the rows for good and breaks code that still reads the table. What to check first, and how to drop a table in separate releases."
+lead = "`DROP TABLE` deletes the table, its rows and its indexes at once. Code that still reads the table fails right away, and only a backup brings the data back."
+dialect = "postgresql"
+risky = "DROP TABLE legacy_invoices;"
+related = ["drop-column", "truncate-table", "table-rebuild"]
+
+[[drop-table.steps]]
+text = "Remove every use of the table from the application, scheduled jobs and reports, and deploy that first."
+
+[[drop-table.steps]]
+text = "Check that nothing reads the table any more. On PostgreSQL, run this twice, some days apart. The numbers should not change."
+sql = """
+SELECT seq_scan, idx_scan, n_tup_ins, n_tup_upd
+FROM pg_stat_user_tables
+WHERE relname = 'legacy_invoices';
+"""
+
+[[drop-table.steps]]
+text = "Take a backup of the table, then drop it in a later release."
+sql = "DROP TABLE IF EXISTS legacy_invoices;"
+reported = "CRITICAL"
+
+[drop-schema]
+group = "data"
+title = "DROP SCHEMA or DROP DATABASE in a migration"
+description = "DROP SCHEMA and DROP DATABASE remove every table in them in one statement. How to list what is inside and remove it step by step instead."
+lead = "`DROP SCHEMA ... CASCADE` removes every table, view and function in the schema, including those that somebody added after the migration was written."
+dialect = "postgresql"
+risky = "DROP SCHEMA reporting CASCADE;"
+related = ["drop-table", "drop-object"]
+
+[[drop-schema.steps]]
+text = "List what the schema holds, and compare it with what you expect."
+sql = """
+SELECT table_name, table_type
+FROM information_schema.tables
+WHERE table_schema = 'reporting';
+"""
+
+[[drop-schema.steps]]
+text = "Drop the tables one by one, as described for `drop-table`."
+
+[[drop-schema.steps]]
+text = "Drop the empty schema without `CASCADE`. PostgreSQL then refuses if something is left in it."
+sql = "DROP SCHEMA IF EXISTS reporting RESTRICT;"
+reported = "CRITICAL"
+
+[drop-partition]
+group = "data"
+title = "DROP PARTITION deletes rows: safer ways"
+description = "ALTER TABLE ... DROP PARTITION removes the partition together with its rows. How to move the rows to their own table first on MySQL and PostgreSQL."
+lead = "`DROP PARTITION` is a fast way to remove old rows, and exactly as final as deleting them. A wrong partition name costs a whole month or year of data."
+dialect = "mysql"
+risky = "ALTER TABLE events DROP PARTITION p2024;"
+related = ["partition-change", "truncate-table"]
+
+[[drop-partition.steps]]
+text = "Create an empty table with the same columns and indexes and without partitions."
+sql = """
+CREATE TABLE events_2024 LIKE events;
+ALTER TABLE events_2024 REMOVE PARTITIONING;
+"""
+
+[[drop-partition.steps]]
+text = "Swap the partition with the empty table. The rows are now in `events_2024` and the partition is empty."
+sql = "ALTER TABLE events EXCHANGE PARTITION p2024 WITH TABLE events_2024;"
+
+[[drop-partition.steps]]
+text = "Archive `events_2024`, then drop the empty partition. On PostgreSQL, `DETACH PARTITION` keeps the rows in a separate table in the same way."
+sql = "ALTER TABLE events DROP PARTITION p2024;"
+reported = "CRITICAL"
+
+[drop-column]
+group = "data"
+title = "DROP COLUMN in a migration without downtime"
+description = "DROP COLUMN deletes data and breaks application versions that still use the column. How to drop a column safely in two releases, with SQL examples."
+lead = "During a deployment, the old version of your application is still running when the migration drops the column. Its queries fail, and the data in the column is gone."
+dialect = "postgresql"
+risky = "ALTER TABLE users DROP COLUMN middle_name;"
+related = ["rename-column", "drop-table", "drop-default"]
+
+[[drop-column.steps]]
+text = "Stop reading and writing the column in the application. An ORM often selects every column it knows, so remove the field from the model too. If the column is required, drop that rule so inserts without it work."
+sql = "ALTER TABLE users ALTER COLUMN middle_name DROP NOT NULL;"
+
+[[drop-column.steps]]
+text = "Deploy, and wait until no old version is running."
+
+[[drop-column.steps]]
+text = "Drop the column in the next release. A file cannot show that the column is unused, so the finding stays: use it as a reminder to check."
+sql = "ALTER TABLE users DROP COLUMN IF EXISTS middle_name;"
+reported = "CRITICAL"
+
+[truncate-table]
+group = "data"
+title = "TRUNCATE TABLE in a migration: risks and options"
+description = "TRUNCATE removes all rows and takes an exclusive lock. When a migration should delete only old rows in batches instead, with SQL examples."
+lead = "`TRUNCATE` removes every row without looking at any of them. A table that is only a cache in development may hold real data in production."
+dialect = "postgresql"
+risky = "TRUNCATE TABLE sessions;"
+related = ["delete-without-where", "drop-table"]
+
+[[truncate-table.steps]]
+text = "Delete only the rows you mean to remove. Repeat the statement until it deletes nothing."
+sql = """
+DELETE FROM sessions
+WHERE id IN (
+    SELECT id FROM sessions
+    WHERE expires_at < now() - INTERVAL '30 days'
+    LIMIT 10000
+);
+"""
+
+[delete-without-where]
+group = "data"
+title = "DELETE without WHERE in a migration"
+description = "A DELETE without a WHERE clause removes every row and holds locks until it is done. How to limit it and delete in batches, with SQL examples."
+lead = "Without `WHERE`, `DELETE` removes every row. On a large table it also runs for a long time and keeps all its row locks until the end."
+dialect = "postgresql"
+risky = "DELETE FROM audit_log;"
+related = ["truncate-table", "update-without-where"]
+
+[[delete-without-where.steps]]
+text = "Count the rows first, with the same condition."
+sql = "SELECT count(*) FROM audit_log WHERE created_at < DATE '2025-01-01';"
+
+[[delete-without-where.steps]]
+text = "Delete them in batches, each in its own transaction, until no row is left."
+sql = """
+DELETE FROM audit_log
+WHERE id IN (
+    SELECT id FROM audit_log
+    WHERE created_at < DATE '2025-01-01'
+    LIMIT 10000
+);
+"""
+
+[update-without-where]
+group = "data"
+title = "UPDATE without WHERE in a migration"
+description = "An UPDATE without WHERE overwrites every row and locks them all until it commits. How to backfill a column in batches, with SQL examples."
+lead = "Without `WHERE`, `UPDATE` overwrites the value in every row, also where it was already right. All rows stay locked for other writes until the transaction ends."
+dialect = "postgresql"
+risky = "UPDATE users SET country = 'unknown';"
+related = ["delete-without-where", "add-not-null-column", "set-not-null"]
+
+[[update-without-where.steps]]
+text = "Change only the rows that need it, a few thousand at a time. Commit after each batch and repeat until no row is updated."
+sql = """
+UPDATE users SET country = 'unknown'
+WHERE id IN (
+    SELECT id FROM users
+    WHERE country IS NULL
+    LIMIT 5000
+);
+"""
+
+[table-rebuild]
+group = "data"
+title = "Rebuilding a table in SQLite: create, copy, drop"
+description = "SQLite migrations often create a new table, copy the rows and drop the old one. What can get lost on the way, and when ALTER TABLE is enough."
+lead = "SQLite cannot change most things about a column, so migrations copy the table and drop the original. A column missing from the copy is lost without an error, and so are indexes and triggers that are not created again."
+dialect = "sqlite"
+risky = """
+CREATE TABLE users_new (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+INSERT INTO users_new (id, email) SELECT id, email FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;
+"""
+related = ["drop-table", "unsupported-by-dialect"]
+
+[[table-rebuild.steps]]
+text = "Check whether you need a new table at all. SQLite can add a column, rename one (3.25 or newer) and drop one (3.35 or newer) in place."
+sql = "ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';"
+
+[[table-rebuild.steps]]
+text = "If you do, compare the column list of the copy with the old table, and create its indexes and triggers again. Foreign keys that point to the table need `PRAGMA foreign_keys = OFF` before the transaction starts, and `PRAGMA foreign_key_check` before it ends."
+sql = """
+PRAGMA foreign_keys = OFF;
+BEGIN;
+CREATE TABLE users_new (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    name TEXT
+);
+INSERT INTO users_new (id, email, name) SELECT id, email, name FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;
+CREATE INDEX idx_users_email ON users (email);
+PRAGMA foreign_key_check;
+COMMIT;
+PRAGMA foreign_keys = ON;
+"""
+reported = "MEDIUM"
+
+# --- Breaks the running application -------------------------------------------
+
+[rename-table]
+group = "app"
+title = "Rename a table without downtime"
+description = "ALTER TABLE ... RENAME breaks every query that uses the old name. How to rename a table without downtime by adding a view first, with SQL."
+lead = "The rename itself is instant. The trouble is the application: from that moment, every query with the old name fails, and before that moment, every query with the new one does."
+dialect = "postgresql"
+risky = "ALTER TABLE clients RENAME TO customers;"
+related = ["rename-column", "drop-view"]
+
+[[rename-table.steps]]
+text = "Create a view with the new name. PostgreSQL passes inserts, updates and deletes on such a simple view on to the table."
+sql = "CREATE VIEW customers AS SELECT * FROM clients;"
+
+[[rename-table.steps]]
+text = "Deploy the application with the new name, and wait until no old version is running."
+
+[[rename-table.steps]]
+text = "Replace the view with the table in one transaction. Both names were valid until now, and only the new one is in use."
+sql = """
+BEGIN;
+DROP VIEW IF EXISTS customers;
+ALTER TABLE clients RENAME TO customers;
+COMMIT;
+"""
+reported = "HIGH"
+
+[rename-column]
+group = "app"
+title = "Rename a column without downtime"
+description = "RENAME COLUMN breaks application versions that use the old name. The expand and contract way to rename a column without downtime, with SQL examples."
+lead = "Old and new versions of the application run side by side during a deployment. After `RENAME COLUMN`, one of them always asks for a column that does not exist."
+dialect = "postgresql"
+risky = "ALTER TABLE users RENAME COLUMN name TO full_name;"
+related = ["drop-column", "rename-table", "alter-column-type"]
+
+[[rename-column.steps]]
+text = "Add the new column. Deploy a version that writes to both columns and still reads the old one."
+sql = "ALTER TABLE users ADD COLUMN full_name TEXT;"
+
+[[rename-column.steps]]
+text = "Copy the old values in batches until no row is left."
+sql = """
+UPDATE users SET full_name = name
+WHERE id IN (
+    SELECT id FROM users
+    WHERE full_name IS NULL AND name IS NOT NULL
+    LIMIT 5000
+);
+"""
+
+[[rename-column.steps]]
+text = "Deploy a version that uses only the new column. Drop the old one in a later release, as described for `drop-column`."
+
+[alter-type]
+group = "app"
+title = "Rename an enum value in PostgreSQL safely"
+description = "ALTER TYPE ... RENAME VALUE breaks code that still uses the old value. How to change a PostgreSQL enum without downtime, with SQL examples."
+lead = "After `RENAME VALUE`, PostgreSQL rejects the old value. Application versions that still send it, or compare with it, stop working."
+dialect = "postgresql"
+risky = "ALTER TYPE order_status RENAME VALUE 'new' TO 'pending';"
+related = ["enum-value-added", "rename-column"]
+
+[[alter-type.steps]]
+text = "Add the new value next to the old one."
+sql = "ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'pending';"
+
+[[alter-type.steps]]
+text = "Deploy a version that accepts both values and writes the new one."
+
+[[alter-type.steps]]
+text = "Change the existing rows in batches. The old value stays in the type, unused."
+sql = """
+UPDATE orders SET status = 'pending'
+WHERE id IN (
+    SELECT id FROM orders
+    WHERE status = 'new'
+    LIMIT 5000
+);
+"""
+
+[add-not-null-column]
+group = "app"
+title = "Add a NOT NULL column to an existing table"
+description = "ADD COLUMN ... NOT NULL without a default fails when the table has rows. How to add a required column safely in PostgreSQL, with SQL examples."
+lead = "The existing rows have no value for the new column, so PostgreSQL and SQLite reject the statement. It passes on an empty development database and fails in production."
+dialect = "postgresql"
+risky = "ALTER TABLE users ADD COLUMN locale TEXT NOT NULL;"
+related = ["drop-default", "set-not-null", "table-rewrite"]
+
+[[add-not-null-column.steps]]
+text = "If one value suits all rows, add it as the default. PostgreSQL 11 or newer stores a constant default without rewriting the table."
+sql = "ALTER TABLE users ADD COLUMN locale TEXT NOT NULL DEFAULT 'en';"
+
+[[add-not-null-column.steps]]
+text = "If each row needs its own value, add the column without `NOT NULL`, fill it in batches, and make it required afterwards, as described for `set-not-null`."
+sql = "ALTER TABLE users ADD COLUMN locale TEXT;"
+
+[drop-default]
+group = "app"
+title = "Django drops the default of a new NOT NULL column"
+description = "Adding a NOT NULL column and dropping its default breaks inserts from the old application version. Why Django does it, and how db_default helps."
+lead = "The migration adds a required column with a default for the existing rows, then drops the default. The old application version does not know the column, so its inserts fail until the deployment is over."
+dialect = "postgresql"
+risky = """
+ALTER TABLE orders ADD COLUMN channel VARCHAR(20) DEFAULT 'web' NOT NULL;
+ALTER TABLE orders ALTER COLUMN channel DROP DEFAULT;
+"""
+related = ["add-not-null-column", "drop-column"]
+
+[[drop-default.steps]]
+text = "Keep the default in the database. In Django 5 or newer, use `db_default` instead of `default` for the new field."
+sql = "ALTER TABLE orders ADD COLUMN channel VARCHAR(20) DEFAULT 'web' NOT NULL;"
+
+[[drop-default.steps]]
+text = "If you do not want the default, drop it in a later release, when every running version writes the column."
+sql = "ALTER TABLE orders ALTER COLUMN channel DROP DEFAULT;"
+
+[drop-view]
+group = "app"
+title = "DROP VIEW in a migration: replace it instead"
+description = "DROP VIEW breaks queries and other views that depend on it. How to change a view in place with CREATE OR REPLACE VIEW, with SQL examples."
+lead = "Queries that use the view fail once it is gone. With `CASCADE`, other views that build on it disappear too, without being named in the migration."
+dialect = "postgresql"
+risky = "DROP VIEW active_customers;"
+related = ["drop-object", "rename-table"]
+
+[[drop-view.steps]]
+text = "To change a view, replace it. PostgreSQL allows this when the existing columns stay the same and new ones come last."
+sql = """
+CREATE OR REPLACE VIEW active_customers AS
+SELECT id, email, last_order_at
+FROM customers
+WHERE deleted_at IS NULL;
+"""
+
+[[drop-view.steps]]
+text = "To remove it, stop using it first and drop it in a later release, without `CASCADE`. The database then refuses if something still depends on it."
+sql = "DROP VIEW IF EXISTS active_customers;"
+reported = "MEDIUM"
+
+[drop-object]
+group = "app"
+title = "DROP FUNCTION, TYPE or TRIGGER in a migration"
+description = "Dropping a function, type, sequence or trigger breaks whatever depends on it. How to replace it in place instead, with SQL examples."
+lead = "Functions, types, sequences and triggers are often used from places that a search in the application code does not find: defaults, other functions, reports."
+dialect = "postgresql"
+risky = "DROP FUNCTION order_total(BIGINT);"
+related = ["drop-view", "drop-constraint", "alter-type"]
+
+[[drop-object.steps]]
+text = "To change a function, replace it. This works as long as its arguments and its return type stay the same."
+sql = """
+CREATE OR REPLACE FUNCTION order_total(order_id BIGINT)
+RETURNS NUMERIC AS $$
+    SELECT coalesce(sum(price * quantity), 0)
+    FROM order_items
+    WHERE order_items.order_id = $1
+$$ LANGUAGE sql STABLE;
+"""
+
+[[drop-object.steps]]
+text = "To remove it, drop it without `CASCADE` after nothing uses it any more."
+sql = "DROP FUNCTION IF EXISTS order_total(BIGINT);"
+reported = "MEDIUM"
+
+[drop-constraint]
+group = "app"
+title = "DROP CONSTRAINT: replace it without a gap"
+description = "After DROP CONSTRAINT, bad data can enter the table. How to add the new constraint before dropping the old one in PostgreSQL, with SQL examples."
+lead = "From the moment the constraint is gone, the database accepts the rows it used to reject. Adding it back later fails if such rows have come in."
+dialect = "postgresql"
+risky = "ALTER TABLE orders DROP CONSTRAINT orders_quantity_check;"
+related = ["add-check-constraint", "add-foreign-key"]
+
+[[drop-constraint.steps]]
+text = "Add the new constraint first. `NOT VALID` skips the check of existing rows, so the lock is short."
+sql = """
+ALTER TABLE orders
+    ADD CONSTRAINT orders_quantity_range
+    CHECK (quantity BETWEEN 1 AND 1000) NOT VALID;
+"""
+
+[[drop-constraint.steps]]
+text = "Validate it in a separate migration. Reads and writes continue meanwhile."
+sql = "ALTER TABLE orders VALIDATE CONSTRAINT orders_quantity_range;"
+
+[[drop-constraint.steps]]
+text = "Drop the old one. The table was protected all the time."
+sql = "ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_quantity_check;"
+reported = "MEDIUM"
+
+# --- Locks ----------------------------------------------------------------------
+
+[alter-column-type]
+group = "lock"
+title = "Change a column type without locking the table"
+description = "ALTER COLUMN TYPE can rewrite the whole table under an exclusive lock. How to change INT to BIGINT without downtime, step by step, with SQL."
+lead = "For most type changes, PostgreSQL writes every row again and builds the indexes again. Until that is done, nobody can read or write the table."
+dialect = "postgresql"
+risky = "ALTER TABLE events ALTER COLUMN user_id TYPE BIGINT;"
+related = ["table-rewrite", "rename-column"]
+
+[[alter-column-type.steps]]
+text = "Add a column with the new type. Deploy a version that writes to both columns, or keep them equal with a trigger."
+sql = "ALTER TABLE events ADD COLUMN user_id_new BIGINT;"
+
+[[alter-column-type.steps]]
+text = "Copy the old values in batches until no row is left."
+sql = """
+UPDATE events SET user_id_new = user_id
+WHERE id IN (
+    SELECT id FROM events
+    WHERE user_id_new IS NULL AND user_id IS NOT NULL
+    LIMIT 5000
+);
+"""
+
+[[alter-column-type.steps]]
+text = "Build the indexes for the new column without blocking writes."
+sql = "CREATE INDEX CONCURRENTLY idx_events_user_id_new ON events (user_id_new);"
+
+[[alter-column-type.steps]]
+text = "Deploy a version that uses the new column, then drop the old one as described for `drop-column`. Some changes need none of this: `VARCHAR(50)` to `VARCHAR(100)` or to `TEXT` does not rewrite the table on PostgreSQL."
+
+[set-not-null]
+group = "lock"
+title = "SET NOT NULL in PostgreSQL without a long lock"
+description = "SET NOT NULL scans the table under an ACCESS EXCLUSIVE lock. How to use a validated CHECK constraint to make a column required without downtime."
+lead = "PostgreSQL has to look at every row to be sure that none is `NULL`. While it does, all reads and writes on the table wait."
+dialect = "postgresql"
+risky = "ALTER TABLE users ALTER COLUMN email SET NOT NULL;"
+related = ["add-not-null-column", "add-check-constraint", "update-without-where"]
+
+[[set-not-null.steps]]
+text = "Add a check that counts only for new and changed rows. The lock is short, because existing rows are not read."
+sql = """
+ALTER TABLE users
+    ADD CONSTRAINT users_email_present CHECK (email IS NOT NULL) NOT VALID;
+"""
+
+[[set-not-null.steps]]
+text = "Fill the rows that are still `NULL`, in batches."
+
+[[set-not-null.steps]]
+text = "Validate the check in a separate migration, then set `NOT NULL`. PostgreSQL 12 or newer sees the valid check and skips the scan."
+sql = """
+ALTER TABLE users VALIDATE CONSTRAINT users_email_present;
+ALTER TABLE users ALTER COLUMN email SET NOT NULL;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_present;
+"""
+reported = "LOW"
+
+[add-foreign-key]
+group = "lock"
+title = "Add a foreign key in PostgreSQL without blocking"
+description = "ADD FOREIGN KEY blocks writes on both tables while it checks every row. How to use NOT VALID and VALIDATE CONSTRAINT instead, with SQL examples."
+lead = "PostgreSQL checks every existing row against the other table, and blocks writes on both tables until it is done."
+dialect = "postgresql"
+risky = """
+ALTER TABLE orders
+    ADD CONSTRAINT orders_customer_fk
+    FOREIGN KEY (customer_id) REFERENCES customers (id);
+"""
+related = ["add-check-constraint", "create-index-not-concurrent"]
+
+[[add-foreign-key.steps]]
+text = "Add the foreign key as `NOT VALID`. New and changed rows are checked, existing ones are not read, so the lock is short."
+sql = """
+ALTER TABLE orders
+    ADD CONSTRAINT orders_customer_fk
+    FOREIGN KEY (customer_id) REFERENCES customers (id) NOT VALID;
+"""
+
+[[add-foreign-key.steps]]
+text = "Validate it in a separate migration. Reads and writes continue while PostgreSQL checks the rows."
+sql = "ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_fk;"
+
+[add-check-constraint]
+group = "lock"
+title = "Add a CHECK constraint without locking the table"
+description = "ADD CONSTRAINT ... CHECK reads the whole table under an exclusive lock. How to use NOT VALID and VALIDATE CONSTRAINT in PostgreSQL, with SQL."
+lead = "PostgreSQL reads every row to see whether it fits the new check, and nobody can use the table until it is done. A single row that does not fit makes the migration fail."
+dialect = "postgresql"
+risky = "ALTER TABLE products ADD CONSTRAINT products_price_check CHECK (price >= 0);"
+related = ["add-foreign-key", "set-not-null", "drop-constraint"]
+
+[[add-check-constraint.steps]]
+text = "Look for rows that do not fit, and correct them."
+sql = "SELECT id, price FROM products WHERE price < 0;"
+
+[[add-check-constraint.steps]]
+text = "Add the check as `NOT VALID`. It counts for new and changed rows at once, and the lock is short."
+sql = """
+ALTER TABLE products
+    ADD CONSTRAINT products_price_check CHECK (price >= 0) NOT VALID;
+"""
+
+[[add-check-constraint.steps]]
+text = "Validate it in a separate migration. Reads and writes continue meanwhile."
+sql = "ALTER TABLE products VALIDATE CONSTRAINT products_price_check;"
+
+[add-unique-constraint]
+group = "lock"
+title = "Add a UNIQUE constraint without locking the table"
+description = "ADD CONSTRAINT ... UNIQUE builds its index under an exclusive lock. How to build it with CREATE UNIQUE INDEX CONCURRENTLY and attach it, with SQL."
+lead = "A unique constraint needs an index. When `ADD CONSTRAINT` builds it, nobody can read or write the table until the index is ready."
+dialect = "postgresql"
+risky = "ALTER TABLE users ADD CONSTRAINT users_email_key UNIQUE (email);"
+related = ["create-unique-index", "create-index-not-concurrent"]
+
+[[add-unique-constraint.steps]]
+text = "Build the index without blocking anybody. This cannot run inside a transaction."
+sql = "CREATE UNIQUE INDEX CONCURRENTLY users_email_key ON users (email);"
+
+[[add-unique-constraint.steps]]
+text = "Turn the finished index into the constraint. This takes only a moment."
+sql = """
+ALTER TABLE users
+    ADD CONSTRAINT users_email_key UNIQUE USING INDEX users_email_key;
+"""
+
+[create-index-not-concurrent]
+group = "lock"
+title = "CREATE INDEX without blocking writes in PostgreSQL"
+description = "CREATE INDEX blocks inserts, updates and deletes until it is done. How to use CREATE INDEX CONCURRENTLY in SQL, Django, Rails and Alembic."
+lead = "A plain `CREATE INDEX` lets others read the table but not change it. On a table with millions of rows, that can mean minutes without a single insert."
+dialect = "postgresql"
+risky = "CREATE INDEX idx_orders_customer ON orders (customer_id);"
+related = ["concurrently-in-transaction", "create-unique-index", "drop-index"]
+
+[[create-index-not-concurrent.steps]]
+text = "Build the index with `CONCURRENTLY`. It takes longer, and the table stays usable. It must run outside a transaction."
+sql = "CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id);"
+
+[[create-index-not-concurrent.steps]]
+text = "If the build fails, an invalid index stays behind. Find it with this query, drop it and try again."
+sql = "SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;"
+
+[[create-index-not-concurrent.steps]]
+text = "In a framework: Django has `AddIndexConcurrently` with `atomic = False`, Rails has `algorithm: :concurrently` with `disable_ddl_transaction!`, and Alembic has `postgresql_concurrently=True` inside `autocommit_block()`."
+
+[table-rewrite]
+group = "lock"
+title = "ALTER TABLE that rewrites the whole table"
+description = "Some ALTER TABLE statements write every row again under an exclusive lock. Which ones do in PostgreSQL and MySQL, and how to avoid it, with SQL."
+lead = "The new value is different in every row, so PostgreSQL has to write all of them again. Until that is done, nobody can read or write the table."
+dialect = "postgresql"
+risky = "ALTER TABLE events ADD COLUMN public_id UUID DEFAULT gen_random_uuid();"
+related = ["alter-column-type", "add-not-null-column"]
+
+[[table-rewrite.steps]]
+text = "Add the column without a default, then set the default. It counts only for new rows, so nothing is rewritten."
+sql = """
+ALTER TABLE events ADD COLUMN public_id UUID;
+ALTER TABLE events ALTER COLUMN public_id SET DEFAULT gen_random_uuid();
+"""
+
+[[table-rewrite.steps]]
+text = "Fill the existing rows in batches until no row is left."
+sql = """
+UPDATE events SET public_id = gen_random_uuid()
+WHERE id IN (
+    SELECT id FROM events
+    WHERE public_id IS NULL
+    LIMIT 5000
+);
+"""
+
+[blocking-maintenance]
+group = "lock"
+title = "REINDEX and REFRESH VIEW without blocking queries"
+description = "REINDEX and REFRESH MATERIALIZED VIEW block queries while they run. How to use CONCURRENTLY in PostgreSQL instead, with SQL examples."
+lead = "`REINDEX` blocks writes to the table, and nearly every query that reads it, because PostgreSQL looks at all indexes to plan a query. `REFRESH MATERIALIZED VIEW` blocks everybody who reads the view."
+dialect = "postgresql"
+risky = "REINDEX TABLE orders;"
+related = ["create-index-not-concurrent", "table-rewrite"]
+
+[[blocking-maintenance.steps]]
+text = "Rebuild the indexes one after the other in the background. This needs PostgreSQL 12 or newer and must run outside a transaction."
+sql = "REINDEX TABLE CONCURRENTLY orders;"
+
+[[blocking-maintenance.steps]]
+text = "For a materialized view, use `CONCURRENTLY` as well. The view needs a unique index on its columns, without a `WHERE`."
+sql = "REFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;"
+
+[partition-change]
+group = "lock"
+title = "ATTACH and DETACH PARTITION without a long lock"
+description = "Attaching or detaching a PostgreSQL partition can lock the table. How to use DETACH CONCURRENTLY and a CHECK constraint, with SQL examples."
+lead = "A plain `DETACH PARTITION` needs the whole partitioned table for itself. It waits for running queries, and every new query waits behind it."
+dialect = "postgresql"
+risky = "ALTER TABLE measurements DETACH PARTITION measurements_2024;"
+related = ["drop-partition", "add-check-constraint"]
+
+[[partition-change.steps]]
+text = "Detach with `CONCURRENTLY` (PostgreSQL 14 or newer). It must run outside a transaction, and does not work while the table has a default partition."
+sql = "ALTER TABLE measurements DETACH PARTITION measurements_2024 CONCURRENTLY;"
+
+[[partition-change.steps]]
+text = "Before attaching a table, add and validate a check that matches the partition bounds. PostgreSQL then does not have to read the rows during `ATTACH PARTITION`."
+sql = """
+ALTER TABLE measurements_2026
+    ADD CONSTRAINT measurements_2026_bounds CHECK (
+        taken_at IS NOT NULL
+        AND taken_at >= '2026-01-01' AND taken_at < '2027-01-01'
+    ) NOT VALID;
+ALTER TABLE measurements_2026 VALIDATE CONSTRAINT measurements_2026_bounds;
+"""
+
+[drop-index]
+group = "lock"
+title = "DROP INDEX safely in PostgreSQL and MySQL"
+description = "DROP INDEX can lock the table and make queries slow. How to check that an index is unused and drop it with CONCURRENTLY, with SQL examples."
+lead = "Dropping an index waits for running queries and makes new ones wait behind it. Queries that relied on the index then read the whole table."
+dialect = "postgresql"
+risky = "DROP INDEX idx_orders_status;"
+related = ["create-index-not-concurrent", "drop-without-if-exists"]
+
+[[drop-index.steps]]
+text = "Check that nothing uses the index. Look at replicas too, since each server counts for itself."
+sql = """
+SELECT idx_scan FROM pg_stat_user_indexes
+WHERE indexrelname = 'idx_orders_status';
+"""
+
+[[drop-index.steps]]
+text = "Drop it without blocking the table, outside a transaction. The finding stays, because only you can know which queries need the index. On MySQL 8, make the index `INVISIBLE` first: that can be undone at once."
+sql = "DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;"
+reported = "MEDIUM"
+
+# --- Fails or needs a look -------------------------------------------------------
+
+[concurrently-in-transaction]
+group = "fail"
+title = "CREATE INDEX CONCURRENTLY inside a transaction block"
+description = "CREATE INDEX CONCURRENTLY cannot run inside a transaction block. Why PostgreSQL rejects it, and how to turn off the transaction in your migrations."
+lead = "`CREATE INDEX CONCURRENTLY` commits several times on its own, so PostgreSQL rejects it between `BEGIN` and `COMMIT`. Many migration tools open a transaction without telling you."
+dialect = "postgresql"
+risky = """
+BEGIN;
+CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id);
+COMMIT;
+"""
+related = ["create-index-not-concurrent", "blocking-maintenance"]
+
+[[concurrently-in-transaction.steps]]
+text = "Put the statement in a migration of its own, without `BEGIN` and `COMMIT`."
+sql = "CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id);"
+
+[[concurrently-in-transaction.steps]]
+text = "Turn off the transaction of your migration tool: `atomic = False` in Django, `disable_ddl_transaction!` in Rails, `autocommit_block()` in Alembic."
+
+[create-unique-index]
+group = "fail"
+title = "CREATE UNIQUE INDEX fails on duplicate rows"
+description = "CREATE UNIQUE INDEX fails when the table already has duplicates. How to find and remove duplicate rows before the migration, with SQL examples."
+lead = "The index cannot be built if two rows have the same value. This often shows up only in production, where the data is older and less tidy than in tests."
+dialect = "postgresql"
+risky = "CREATE UNIQUE INDEX CONCURRENTLY idx_users_email ON users (email);"
+related = ["add-unique-constraint", "create-index-not-concurrent"]
+
+[[create-unique-index.steps]]
+text = "Look for duplicates in production, and decide which row to keep."
+sql = """
+SELECT email, count(*)
+FROM users
+GROUP BY email
+HAVING count(*) > 1;
+"""
+
+[[create-unique-index.steps]]
+text = "Build the index. The finding stays, because the file cannot show that the duplicates are gone. If the build fails, drop the invalid index it leaves behind."
+sql = "CREATE UNIQUE INDEX CONCURRENTLY idx_users_email ON users (email);"
+reported = "LOW"
+
+[enum-value-added]
+group = "fail"
+title = "ALTER TYPE ADD VALUE cannot be undone"
+description = "PostgreSQL has no way to remove an enum value once it is added. What to know before ALTER TYPE ... ADD VALUE, and when a table fits better."
+lead = "PostgreSQL can add a value to an enum but not remove one, so there is no simple rollback. In the same transaction, the new value cannot be used either."
+dialect = "postgresql"
+risky = "ALTER TYPE order_status ADD VALUE 'refunded';"
+related = ["alter-type", "add-foreign-key"]
+
+[[enum-value-added.steps]]
+text = "If the list changes often, keep it in a table. Values can then be added and removed like any other row."
+sql = """
+CREATE TABLE order_statuses (code TEXT PRIMARY KEY);
+INSERT INTO order_statuses (code) VALUES ('pending'), ('paid'), ('refunded');
+"""
+
+[[enum-value-added.steps]]
+text = "If you stay with the enum, add the value in a migration of its own, before the version that uses it. `IF NOT EXISTS` lets you run it again."
+sql = "ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'refunded';"
+reported = "LOW"
+
+[drop-without-if-exists]
+group = "fail"
+title = "DROP ... IF EXISTS: migrations that can run again"
+description = "DROP fails when the object is already gone, and a half-finished migration then cannot be repeated. How IF EXISTS helps, with SQL examples."
+lead = "If a migration stops halfway, the next attempt fails at the object that is already gone. On MySQL this happens easily, because each `DROP` takes effect at once."
+dialect = "postgresql"
+risky = "DROP VIEW monthly_report;"
+related = ["drop-table", "drop-view", "drop-index"]
+
+[[drop-without-if-exists.steps]]
+text = "Add `IF EXISTS`. The statement then does nothing when the object is not there."
+sql = "DROP VIEW IF EXISTS monthly_report;"
+
+[unsupported-by-dialect]
+group = "fail"
+title = "ALTER TABLE ADD CONSTRAINT does not work in SQLite"
+description = "SQLite has no ALTER TABLE ... ADD CONSTRAINT. How to add a foreign key with a new column or by rebuilding the table, with SQL examples."
+lead = "SQLite supports only a small part of `ALTER TABLE`. Statements written for PostgreSQL or MySQL, such as `ADD CONSTRAINT`, end with a syntax error."
+dialect = "sqlite"
+risky = """
+ALTER TABLE orders
+    ADD CONSTRAINT orders_customer_fk
+    FOREIGN KEY (customer_id) REFERENCES customers (id);
+"""
+related = ["table-rebuild", "unparsed-statement"]
+
+[[unsupported-by-dialect.steps]]
+text = "For a new column, declare the foreign key together with the column."
+sql = "ALTER TABLE orders ADD COLUMN customer_id INTEGER REFERENCES customers (id);"
+
+[[unsupported-by-dialect.steps]]
+text = "For an existing column, rebuild the table, as described for `table-rebuild`."
+
+[[unsupported-by-dialect.steps]]
+text = "If the file is not meant for SQLite, check the `--dialect` option. The default is `postgresql`."
+
+[unparsed-statement]
+group = "fail"
+title = "DO blocks and dynamic SQL in migrations"
+description = "SQL inside DO blocks, procedures and CONCAT cannot be checked by a linter. How to write such a migration as plain statements, with SQL examples."
+lead = "A `DO` block is a small program. What it changes depends on the data it finds, so neither a tool nor a reviewer can be sure by reading the file."
+dialect = "postgresql"
+risky = """
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'users' AND column_name = 'nickname'
+    ) THEN
+        ALTER TABLE users ADD COLUMN nickname TEXT;
+    END IF;
+END $$;
+"""
+related = ["unsupported-by-dialect", "drop-without-if-exists"]
+
+[[unparsed-statement.steps]]
+text = "Use a plain statement where there is one. Many blocks only repeat what `IF NOT EXISTS` does."
+sql = "ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname TEXT;"
+
+[[unparsed-statement.steps]]
+text = "Where a block is really needed, put it in a file of its own and have somebody read it. The finding makes sure that this is not forgotten."

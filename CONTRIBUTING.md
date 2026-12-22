@@ -42,8 +42,19 @@ The project is split into small crates, listed in the [README](README.md#archite
 2. Report it from `crates/mg-risk/src/rules.rs`, or from `fallback.rs` when the SQL parser does not support the statement
 3. Add statements that trigger it, and similar ones that must not, to `crates/mg-risk/tests/rules.rs`
 4. Describe it in `docs/rules.md`
+5. Add its page to `site/rules.toml`, with a risky example and a safer way
 
-Tests fail when a rule is not tested or not documented.
+Tests fail when a rule is not tested or not documented, and the site is not built without the page.
+
+## The Website
+
+`site/build.py` builds it from `docs/rules.md` and `site/rules.toml`, and runs `migration_guard` on every example. It needs Python 3.11 or newer:
+
+```bash
+cargo build --release
+python3 site/build.py
+python3 -m http.server --directory target/site
+```
 
 ## Releasing
 
