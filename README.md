@@ -6,17 +6,19 @@ migration_guard reads migration files and reports data loss, long locks, stateme
 
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite
 - **Rules:** [about 30](docs/rules.md), with the behaviour of each database in mind
-- **CI:** exit codes, a GitHub Action, SARIF, and annotations on the changed lines
+- **CI:** exit codes, a GitHub Action, SARIF, and annotations on the lines with findings
 - **Reports:** terminal, interactive TUI, HTML, Markdown, JSON, CSV and SARIF
 - **More:** rollback SQL, zero-downtime analysis and schema comparison
 
 ## Installation
 
+The current version is a beta. To build it, with Rust 1.88 or newer:
+
 ```bash
-cargo install --git https://github.com/dehghandehnaviamin/migration_guard migration_guard
+cargo install --locked --git https://github.com/dehghandehnaviamin/migration_guard --tag v1.0.0-beta.2 migration_guard
 ```
 
-This needs Rust 1.88 or newer. Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/migration_guard/releases).
+Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/migration_guard/releases). Unpack the archive for your system and put `migration_guard` on your `PATH`.
 
 The macOS binaries are not notarized by Apple, so macOS may block one that was downloaded with a browser. After checking the file against its `.sha256`, remove the download mark in the unpacked folder:
 
@@ -76,9 +78,28 @@ Findings (2)
     fail-on: high
 ```
 
-Set `sarif-file` and upload the file with `github/codeql-action/upload-sarif` to see the findings under code scanning. [action.yml](action.yml) lists all inputs.
+Set `sarif-file` and upload the file with `github/codeql-action/upload-sarif` to see the findings under code scanning. [action.yml](action.yml) lists all inputs. Name a full version as above: betas do not count as the latest release.
 
-In a project with existing migrations, pass only the new files, since old ones cannot be changed any more.
+In a project with existing migrations, pass only the new files, since old ones cannot be changed any more. In a pull request:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+- id: new
+  shell: bash
+  run: |
+    {
+      echo "files<<END_OF_FILES"
+      git -c core.quotePath=false diff --name-only --diff-filter=A \
+        "origin/$GITHUB_BASE_REF...HEAD" -- 'migrations/*.sql'
+      echo "END_OF_FILES"
+    } >> "$GITHUB_OUTPUT"
+- if: steps.new.outputs.files != ''
+  uses: dehghandehnaviamin/migration_guard@v1.0.0-beta.2
+  with:
+    paths: ${{ steps.new.outputs.files }}
+```
 
 ### pre-commit
 
@@ -108,7 +129,7 @@ The hook uses the `migration_guard` on your `PATH`:
 
 ## Configuration
 
-Create `migration_guard.toml` in the directory you run the tool from. All settings are optional:
+Create `migration_guard.toml` in the directory you run the tool from. All settings are optional. `ignore_rules`, `severity_overrides` and `min_safety_score` are not set by default; the other values below are the defaults:
 
 ```toml
 [database]
@@ -129,7 +150,9 @@ fail_on = "high"
 min_safety_score = 70 # 100 = safest
 
 [output]
-format = "terminal"
+format = "terminal" # terminal, json, markdown, html, sarif or csv
+color = true # also turned off by the NO_COLOR variable
+verbose = false # true shows locks, impact and safer alternatives
 
 [theme]
 name = "dark" # for HTML: dark, light, nord, dracula, tokyo-night, gruvbox or catppuccin
@@ -171,7 +194,7 @@ migration_guard/
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --check
+cargo fmt --all --check
 ```
 
 ## License

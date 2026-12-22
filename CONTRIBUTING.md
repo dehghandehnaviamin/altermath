@@ -17,7 +17,7 @@ cargo test --workspace
 2. Make your changes with tests
 3. Run quality checks:
    ```bash
-   cargo fmt
+   cargo fmt --all
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
@@ -32,7 +32,9 @@ cargo test --workspace
 
 ## Architecture
 
-The project uses Clean Architecture with independent crates. See `docs/agents/` for design specifications.
+The project is split into small crates, listed in the [README](README.md#architecture). `mg-core` holds the shared types, `mg-engine` runs the analysis, and `migration_guard` is the command line tool.
+
+`docs/agents/` holds the original design briefs. They include ideas that were never built, so rely on the code, [docs/rules.md](docs/rules.md) and [docs/output.md](docs/output.md) for the current behaviour.
 
 ## Adding a Rule
 
@@ -45,10 +47,11 @@ Tests fail when a rule is not tested or not documented.
 
 ## Releasing
 
-1. Set the version in `Cargo.toml`, both for the workspace and the `mg-*` dependencies, and update `CHANGELOG.md`
-2. Merge to `main`, then push the tag, for example `git tag v1.0.0 && git push origin v1.0.0`
-3. Review and publish the draft release that the workflow creates
-4. Run `cargo publish --workspace`
+1. Set the version in `Cargo.toml`, both for the workspace and the `mg-*` dependencies, then run `cargo update --workspace`
+2. Update `CHANGELOG.md`, and the versions in `README.md`
+3. Merge to `main` and wait for CI, then push the tag, for example `git tag v1.0.0 && git push origin v1.0.0`
+4. Test a binary from the draft release that the workflow creates, then publish the draft
+5. Run `cargo publish --workspace`. A published version cannot be deleted
 
 ## Commit Conventions
 

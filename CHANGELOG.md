@@ -21,7 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `rollback` in the JSON report, with the SQL that undoes the migration.
 - `schema_version` in the JSON report.
 - `ci --sarif`, a GitHub Action, and a pre-commit hook.
-- Annotations on the changed lines when `ci` runs in GitHub Actions.
+- Annotations on the lines with findings when `ci` runs in GitHub Actions.
 - `compare` finds changed defaults, constraints, views and index definitions.
 - `--verbose` shows locks, impact and safer alternatives.
 - Binaries for Linux, macOS and Windows.

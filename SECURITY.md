@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.x     | Yes       |
+| 1.x, including betas | Yes |
 | 0.1.x   | No        |
 
 ## Reporting a Vulnerability
@@ -15,7 +15,7 @@ Do not open public issues for security vulnerabilities.
 
 ## Security Principles
 
-- **Offline by default** — No telemetry, no hidden network access
+- **Offline by default** — No telemetry, no network access. Only the GitHub Action downloads something: the binary from the releases of this repository, which it checks against the checksum published with it
 - **No cloud dependency** — All analysis runs locally
 - **Supply chain** — Dependencies checked with `cargo deny` in CI
 - **Input handling** — SQL files are parsed locally; nothing is ever run against a database

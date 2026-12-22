@@ -4,6 +4,6 @@
 
 ## Test plan
 
-- [ ] `cargo test`
-- [ ] `cargo clippy -- -D warnings`
+- [ ] `cargo test --workspace`
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] Tested with sample migration

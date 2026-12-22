@@ -71,6 +71,8 @@ Fields of a finding that are useful to scripts:
 
 The remaining fields hold text for people, and their wording may change at any time.
 
+The same is true for the terminal output, so scripts should read JSON or SARIF. Errors and the findings that `ci`, `analyze` and `risk` print show control characters in file and SQL names as escapes such as `\n`; the JSON keeps the original names.
+
 ## SARIF
 
 `--format sarif` and `ci --sarif <file>` write SARIF 2.1.0. Critical and High become `error`, Medium becomes `warning`, and Low and Info become `note`. Paths are written as given on the command line, so run the tool from the repository root to have code scanning match them to files.

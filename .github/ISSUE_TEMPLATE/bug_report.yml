@@ -1,7 +1,7 @@
 name: Bug Report
-about: Report a bug in migration_guard
+description: Report a bug in migration_guard
 title: "[Bug] "
-labels: bug
+labels: ["bug"]
 body:
   - type: textarea
     id: description
@@ -30,5 +30,6 @@ body:
       options:
         - postgresql
         - mysql
+        - mariadb
         - sqlite
         - other
