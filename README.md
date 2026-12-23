@@ -15,7 +15,7 @@ It reads migration files and reports data loss, long locks, statements that brea
 The current version is a beta. To build it, with Rust 1.88 or newer:
 
 ```bash
-cargo install --locked --git https://github.com/dehghandehnaviamin/altermath --tag v1.0.0-beta.6 altermath
+cargo install --locked --git https://github.com/dehghandehnaviamin/altermath --tag v1.0.0-beta.7 altermath
 ```
 
 Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/altermath/releases). Unpack the archive for your system and put `altermath` on your `PATH`.
@@ -77,7 +77,7 @@ Findings (3)
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: dehghandehnaviamin/altermath@v1.0.0-beta.6
+- uses: dehghandehnaviamin/altermath@v1.0.0-beta.7
   with:
     paths: migrations
     dialect: postgresql
@@ -106,7 +106,7 @@ The hook uses the `altermath` on your `PATH`:
 
 ```yaml
 - repo: https://github.com/dehghandehnaviamin/altermath
-  rev: v1.0.0-beta.6
+  rev: v1.0.0-beta.7
   hooks:
     - id: altermath
       files: ^migrations/

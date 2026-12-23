@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0-beta.7]
+
 ### Added
 
 - The GitHub Action finds the new migrations of a pull request or push by itself. The input `files: all` checks every file, as before.
@@ -158,7 +160,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 First version, not published.
 
-[Unreleased]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.6...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.7...HEAD
+[1.0.0-beta.7]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.6...v1.0.0-beta.7
 [1.0.0-beta.6]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.5...v1.0.0-beta.6
 [1.0.0-beta.5]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.4...v1.0.0-beta.5
 [1.0.0-beta.4]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.3...v1.0.0-beta.4
