@@ -4,6 +4,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `missing-lock-timeout`, once per file, when a statement can wait for a lock without a limit. `require_lock_timeout = false` turns it off.
+- `backfill-under-lock` and `many-tables-locked` for transactions on PostgreSQL that hold locks for too long.
+- `enum-value-in-transaction`, for a new enum value that PostgreSQL does not accept yet.
+- `invalid-index-kept`, for `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, which accepts the broken index of a failed build.
+- `integrity-checks-off`, for `DISABLE TRIGGER`, `session_replication_role` and `FOREIGN_KEY_CHECKS = 0`.
+- `implicit-commit`, for schema changes in a transaction on MySQL and MariaDB.
+- Steps that Django's `sqlmigrate` cannot write as SQL, such as `RunPython`, are reported as `unparsed-statement`. The website has a guide for Django.
+- MySQL's `ALGORITHM` and `LOCK` clauses count: a statement with `LOCK=NONE` is not reported for its lock, one with `ALGORITHM=COPY` or `LOCK=SHARED` is.
+- Partitioning, `OPTIMIZE TABLE`, `LOAD DATA`, invisible columns and indexes, and indexes on expressions are understood on MySQL and MariaDB.
+- `bench/`, 77 labelled migrations for MySQL and MariaDB that were checked on real servers.
+
+### Changed
+
+- **`ci` rejects more files by default.** `create-index-not-concurrent` and `add-foreign-key` are High instead of Medium, since both block writes for as long as the table is large. `require_concurrent_index` is now `true` by default; `false` makes the first one Medium again. For the second, use `severity_overrides`.
+- `add-check-constraint` is High on MySQL and MariaDB, which copy the table, and is not reported on MariaDB for a new column.
+- `add-not-null-column` is Medium instead of Low on MySQL and MariaDB, since inserts without the column fail.
+- `drop-index` is Low with `CONCURRENTLY`.
+- `table-rewrite` is Medium for `ENGINE=InnoDB`, `FORCE` and `ROW_FORMAT`, which do not block writes.
+- `set-not-null` stays High when the validated constraint is about another column.
+
+### Fixed
+
+- Reported without need: dropping a constraint that the same file added, `SET NOT NULL` after a check in the same file, `DROP INDEX CONCURRENTLY IF EXISTS` before the index is built again, a unique index on a new empty column, and `ATTACH PARTITION` for a new empty table.
+- MariaDB's `REFERENCES` in the definition of a new column was not reported.
+
 ## [1.0.0-beta.5]
 
 ### Changed

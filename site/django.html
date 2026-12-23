@@ -1,0 +1,99 @@
+<article>
+<p class="crumbs"><a href="{{up}}">Altermath</a></p>
+<h1>Check Django migrations for locks and downtime</h1>
+<p class="lead">Django writes migrations in Python, and Altermath reads SQL. <code>manage.py sqlmigrate</code> prints the SQL of a migration, so both work together.</p>
+
+<section>
+<h2>One migration</h2>
+<pre class="shell" tabindex="0" aria-label="Command"><code>python manage.py sqlmigrate shop 0002_order_channel &gt; shop_0002_order_channel.sql
+altermath analyze shop_0002_order_channel.sql</code></pre>
+<p>For a new required field with a <code>default</code> and a <code>RunPython</code> step, Django prints this:</p>
+<div class="example">
+{{sql}}
+{{findings}}
+</div>
+<p class="caption">What Altermath reports for this file.</p>
+<p>The default is gone at the end, so the version of the application that is still running can no longer add orders. <a href="{{up}}rules/drop-default/">Use <code>db_default</code></a> to keep it.</p>
+</section>
+
+<section>
+<h2>All new migrations in GitHub Actions</h2>
+<p>This workflow brings an empty database to the state of the target branch, then writes each new migration as SQL and applies it. The database is needed because <code>sqlmigrate</code> looks up the names of existing constraints.</p>
+<pre class="shell" tabindex="0" aria-label="Workflow"><code>name: Migrations
+on: pull_request
+
+jobs:
+  altermath:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Write the new migrations as SQL
+        run: |
+          git checkout -q "origin/$GITHUB_BASE_REF"
+          python manage.py migrate
+          git checkout -q "$GITHUB_SHA"
+          mkdir -p sql
+          python manage.py showmigrations --plan |
+            sed -n 's/^\[ \]  \([^.]*\)\.\([^ ]*\).*/\1 \2/p' &gt; new.txt
+          while read -r app name; do
+            python manage.py sqlmigrate "$app" "$name" &gt; "sql/${app}_$name.sql"
+            python manage.py migrate "$app" "$name"
+          done &lt; new.txt
+      - if: hashFiles('sql/*.sql') != ''
+        uses: dehghandehnaviamin/altermath@v{{version}}
+        with:
+          paths: sql
+          dialect: postgresql
+          fail-on: high</code></pre>
+<p>Your settings must point to this database, for example through environment variables. If the pull request adds a package, install the requirements again after the second <code>git checkout</code>. For MySQL or MariaDB, change the service and the <code>dialect</code>.</p>
+</section>
+
+<section>
+<h2>RunPython</h2>
+<p>For a step in Python, Django prints only a comment. Altermath reports it as <a href="{{up}}rules/unparsed-statement/"><code>unparsed-statement</code></a>, because the file does not show what it does. Read the code yourself, and look for these:</p>
+<ol class="steps">
+<li><p>A schema change in the same migration. On PostgreSQL its lock lasts until the Python code is done, so put the data step in a migration of its own.</p></li>
+<li><p>One <code>update()</code> for the whole table. Change a few thousand rows at a time, with <code>atomic = False</code> on the migration.</p></li>
+<li><p>A missing <code>reverse_code</code>. Without it, <code>migrate</code> cannot go back past this step.</p></li>
+</ol>
+</section>
+
+<section>
+<h2>A lock timeout for all migrations</h2>
+<p>Django does not print a timeout, so every file would be reported as <a href="{{up}}rules/missing-lock-timeout/"><code>missing-lock-timeout</code></a>. Set it once for the connection that runs migrations:</p>
+<pre class="shell" tabindex="0" aria-label="Django settings"><code>DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "OPTIONS": {"options": "-c lock_timeout=5s"},
+        # ...
+    }
+}</code></pre>
+<p>Then turn the rule off in <code>altermath.toml</code>:</p>
+<pre class="shell" tabindex="0" aria-label="Configuration"><code>[rules]
+require_lock_timeout = false</code></pre>
+</section>
+
+<section>
+<h2>What Django does by itself</h2>
+<p>Some findings need another operation in the migration:</p>
+<ul>
+<li><a href="{{up}}rules/create-index-not-concurrent/"><code>create-index-not-concurrent</code></a>: use <code>AddIndexConcurrently</code> with <code>atomic = False</code>.</li>
+<li><a href="{{up}}rules/add-check-constraint/"><code>add-check-constraint</code></a>: use <code>AddConstraintNotValid</code>, and <code>ValidateConstraint</code> in the next migration.</li>
+<li><a href="{{up}}rules/drop-column/"><code>drop-column</code></a>: remove the field from the state with <code>SeparateDatabaseAndState</code> first, and drop the column in a later release.</li>
+</ul>
+<p>Altermath looks only at SQL. <a href="https://github.com/3YOURMIND/django-migration-linter">django-migration-linter</a> also checks the Python side, such as a <code>RunPython</code> without <code>reverse_code</code>, and the two can be used together.</p>
+</section>
+</article>

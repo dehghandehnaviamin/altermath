@@ -15,6 +15,7 @@ fn analyze_with(config: RulesConfig, database: DatabaseKind, sql: &str) -> Vec<F
 fn relaxed() -> RulesConfig {
     RulesConfig {
         require_if_exists: false,
+        require_lock_timeout: false,
         ..RulesConfig::default()
     }
 }
@@ -74,7 +75,7 @@ const POSTGRES: &[(&str, &[&str])] = &[
     ("DROP VIEW v CASCADE", &["drop-view HIGH"]),
     ("DROP MATERIALIZED VIEW v", &["drop-view MEDIUM"]),
     ("DROP INDEX i", &["drop-index MEDIUM"]),
-    ("DROP INDEX CONCURRENTLY i", &["drop-index MEDIUM"]),
+    ("DROP INDEX CONCURRENTLY i", &["drop-index LOW"]),
     ("DROP TYPE t", &["drop-object MEDIUM"]),
     ("DROP TYPE t CASCADE", &["drop-object HIGH"]),
     ("DROP FUNCTION f(int)", &["drop-object MEDIUM"]),
@@ -143,7 +144,7 @@ const POSTGRES: &[(&str, &[&str])] = &[
     ),
     (
         "ALTER TABLE a ADD COLUMN x INT DEFAULT 1 REFERENCES b (id)",
-        &["add-foreign-key MEDIUM"],
+        &["add-foreign-key HIGH"],
     ),
     // All rows are NULL, which PostgreSQL knows without a look at them.
     ("ALTER TABLE a ADD COLUMN x INT REFERENCES b (id)", &[]),
@@ -189,7 +190,7 @@ const POSTGRES: &[(&str, &[&str])] = &[
     // Constraints
     (
         "ALTER TABLE a ADD CONSTRAINT c FOREIGN KEY (x) REFERENCES b (id)",
-        &["add-foreign-key MEDIUM"],
+        &["add-foreign-key HIGH"],
     ),
     (
         "ALTER TABLE a ADD CONSTRAINT c FOREIGN KEY (x) REFERENCES b (id) NOT VALID",
@@ -220,13 +221,25 @@ const POSTGRES: &[(&str, &[&str])] = &[
     // Indexes
     (
         "CREATE INDEX i ON a (x)",
-        &["create-index-not-concurrent MEDIUM"],
+        &["create-index-not-concurrent HIGH"],
     ),
     ("CREATE INDEX CONCURRENTLY i ON a (x)", &[]),
-    ("CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON a (x)", &[]),
+    (
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON a (x)",
+        &["invalid-index-kept MEDIUM"],
+    ),
+    // The broken index is gone.
+    (
+        "DROP INDEX CONCURRENTLY IF EXISTS i; CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON a (x)",
+        &[],
+    ),
+    (
+        "DROP INDEX CONCURRENTLY IF EXISTS s.i; CREATE INDEX CONCURRENTLY i ON s.a (x)",
+        &[],
+    ),
     (
         "CREATE INDEX i ON a USING gin (x gin_trgm_ops)",
-        &["create-index-not-concurrent MEDIUM"],
+        &["create-index-not-concurrent HIGH"],
     ),
     (
         "CREATE UNIQUE INDEX CONCURRENTLY i ON a (x)",
@@ -235,7 +248,7 @@ const POSTGRES: &[(&str, &[&str])] = &[
     (
         "CREATE UNIQUE INDEX i ON a (x)",
         &[
-            "create-index-not-concurrent MEDIUM",
+            "create-index-not-concurrent HIGH",
             "create-unique-index LOW",
         ],
     ),
@@ -271,6 +284,89 @@ const POSTGRES: &[(&str, &[&str])] = &[
     ),
     // Types
     ("ALTER TYPE t ADD VALUE 'x'", &["enum-value-added LOW"]),
+    (
+        "BEGIN; ALTER TYPE t ADD VALUE 'x'; UPDATE a SET s = 'x' WHERE id = 1; COMMIT",
+        &["enum-value-added LOW", "enum-value-in-transaction HIGH"],
+    ),
+    (
+        "ALTER TYPE t ADD VALUE 'x'; UPDATE a SET s = 'x' WHERE id = 1",
+        &["enum-value-added LOW"],
+    ),
+    (
+        "BEGIN; ALTER TYPE t ADD VALUE 'x'; COMMIT; UPDATE a SET s = 'x' WHERE id = 1",
+        &["enum-value-added LOW"],
+    ),
+    (
+        "BEGIN; ALTER TYPE t ADD VALUE 'x'; ALTER TYPE t ADD VALUE 'y' AFTER 'x'; \
+         COMMENT ON TYPE t IS 'x'; COMMIT",
+        &["enum-value-added LOW", "enum-value-added LOW"],
+    ),
+    // Integrity
+    (
+        "ALTER TABLE a DISABLE TRIGGER ALL",
+        &["integrity-checks-off HIGH"],
+    ),
+    (
+        "ALTER TABLE a DISABLE TRIGGER USER",
+        &["integrity-checks-off MEDIUM"],
+    ),
+    ("ALTER TABLE a ENABLE TRIGGER ALL", &[]),
+    (
+        "SET session_replication_role = replica; INSERT INTO a SELECT 1; \
+         SET session_replication_role = DEFAULT",
+        &["integrity-checks-off HIGH"],
+    ),
+    // PostgreSQL 18
+    ("ALTER TABLE a ADD CONSTRAINT c NOT NULL x NOT VALID", &[]),
+    (
+        "ALTER TABLE a ADD CONSTRAINT c NOT NULL x",
+        &["set-not-null HIGH"],
+    ),
+    // Transactions
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; UPDATE a SET y = 1 WHERE y IS NULL; COMMIT",
+        &["backfill-under-lock MEDIUM"],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; UPDATE a SET y = 1; COMMIT",
+        &["update-without-where HIGH", "backfill-under-lock HIGH"],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; INSERT INTO b (x) SELECT x FROM a; COMMIT",
+        &["backfill-under-lock HIGH"],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; COMMIT; UPDATE a SET y = 1 WHERE y IS NULL",
+        &[],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; UPDATE a SET y = 1 WHERE id = 7; COMMIT",
+        &[],
+    ),
+    // Nothing is locked yet, or only a new table.
+    (
+        "BEGIN; UPDATE a SET y = 1 WHERE y IS NULL; ALTER TABLE a ADD COLUMN x INT; COMMIT",
+        &[],
+    ),
+    (
+        "BEGIN; CREATE TABLE c (x INT); UPDATE a SET y = 1 WHERE y IS NULL; COMMIT",
+        &[],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; ALTER TABLE b ADD COLUMN x INT; \
+         ALTER TABLE c ADD COLUMN x INT; ALTER TABLE d ADD COLUMN x INT; COMMIT",
+        &["many-tables-locked MEDIUM"],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD COLUMN x INT; ALTER TABLE a ADD COLUMN y INT; \
+         ALTER TABLE b ADD COLUMN x INT; ALTER TABLE c VALIDATE CONSTRAINT k; COMMIT",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ADD COLUMN x INT; ALTER TABLE b ADD COLUMN x INT; \
+         ALTER TABLE c ADD COLUMN x INT",
+        &[],
+    ),
     ("ALTER TYPE t RENAME VALUE 'x' TO 'y'", &["alter-type HIGH"]),
     // Harmless
     ("CREATE TABLE a (id INT PRIMARY KEY)", &[]),
@@ -323,7 +419,7 @@ const MYSQL: &[(&str, &[&str])] = &[
     ),
     (
         "ALTER TABLE a ADD COLUMN x INT NOT NULL",
-        &["add-not-null-column LOW"],
+        &["add-not-null-column MEDIUM"],
     ),
     (
         "ALTER TABLE a ADD COLUMN x INT NOT NULL DEFAULT 0, ALGORITHM=INSTANT",
@@ -350,11 +446,11 @@ const MYSQL: &[(&str, &[&str])] = &[
     ("ALTER TABLE a ADD INDEX k (x)", &[]),
     (
         "ALTER TABLE a ADD FULLTEXT INDEX k (x)",
-        &["create-index-not-concurrent MEDIUM"],
+        &["create-index-not-concurrent HIGH"],
     ),
     (
         "CREATE FULLTEXT INDEX k ON a (x)",
-        &["create-index-not-concurrent MEDIUM"],
+        &["create-index-not-concurrent HIGH"],
     ),
     ("CREATE INDEX i ON a (x)", &[]),
     ("DROP INDEX i ON a", &["drop-index MEDIUM"]),
@@ -365,13 +461,21 @@ const MYSQL: &[(&str, &[&str])] = &[
     ),
     (
         "ALTER TABLE a ADD CONSTRAINT c FOREIGN KEY (x) REFERENCES b (id)",
-        &["add-foreign-key MEDIUM"],
+        &["add-foreign-key HIGH"],
     ),
     (
         "ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0)",
-        &["add-check-constraint MEDIUM"],
+        &["add-check-constraint HIGH"],
     ),
-    ("ALTER TABLE a ENGINE=InnoDB", &["table-rewrite HIGH"]),
+    // Rebuilt while the table stays in use
+    ("ALTER TABLE a ENGINE=InnoDB", &["table-rewrite MEDIUM"]),
+    ("ALTER TABLE a FORCE", &["table-rewrite MEDIUM"]),
+    (
+        "ALTER TABLE a ROW_FORMAT=DYNAMIC",
+        &["table-rewrite MEDIUM"],
+    ),
+    ("OPTIMIZE TABLE a", &["table-rewrite MEDIUM"]),
+    ("ALTER TABLE a ENGINE=MyISAM", &["table-rewrite HIGH"]),
     (
         "ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4",
         &["table-rewrite HIGH"],
@@ -385,6 +489,84 @@ const MYSQL: &[(&str, &[&str])] = &[
         &["drop-partition CRITICAL"],
     ),
     ("ALTER TABLE a AUTO_INCREMENT = 1000", &[]),
+    (
+        "ALTER TABLE a PARTITION BY HASH (id) PARTITIONS 4",
+        &["table-rewrite HIGH"],
+    ),
+    ("ALTER TABLE a REMOVE PARTITIONING", &["table-rewrite HIGH"]),
+    (
+        "ALTER TABLE a ADD PARTITION (PARTITION p3 VALUES LESS THAN (30))",
+        &[],
+    ),
+    (
+        "ALTER TABLE a REORGANIZE PARTITION p1 INTO (PARTITION p0 VALUES LESS THAN (5))",
+        &["partition-change HIGH"],
+    ),
+    (
+        "ALTER TABLE a EXCHANGE PARTITION p1 WITH TABLE b",
+        &["partition-change MEDIUM"],
+    ),
+    // The statement fails instead of blocking the table.
+    (
+        "ALTER TABLE a MODIFY x BIGINT, ALGORITHM=INPLACE, LOCK=NONE",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ALGORITHM=INPLACE, LOCK=NONE, ADD COLUMN x INT",
+        &[],
+    ),
+    (
+        "ALTER TABLE a DROP COLUMN x, LOCK=NONE",
+        &["drop-column CRITICAL"],
+    ),
+    (
+        "ALTER TABLE a ADD FULLTEXT INDEX k (x), ALGORITHM=INPLACE",
+        &["create-index-not-concurrent HIGH"],
+    ),
+    // It blocks although it might not have to.
+    (
+        "ALTER TABLE a ADD COLUMN x INT, ALGORITHM=COPY",
+        &["table-rewrite HIGH"],
+    ),
+    (
+        "ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4, ALGORITHM=COPY",
+        &["table-rewrite HIGH"],
+    ),
+    (
+        "CREATE INDEX i ON a (x) LOCK=SHARED",
+        &["blocking-maintenance HIGH"],
+    ),
+    ("ALTER TABLE a ALTER INDEX i INVISIBLE", &[]),
+    ("ALTER TABLE a DEFAULT CHARACTER SET utf8mb4", &[]),
+    ("ALTER TABLE a ADD COLUMN x INT INVISIBLE", &[]),
+    ("ALTER TABLE a ADD INDEX i ((lower(x)))", &[]),
+    ("LOAD DATA INFILE 'x' INTO TABLE a", &[]),
+    // Integrity
+    (
+        "SET FOREIGN_KEY_CHECKS = 0; ALTER TABLE a ADD FOREIGN KEY (x) REFERENCES b (id); \
+         SET FOREIGN_KEY_CHECKS = 1",
+        &["integrity-checks-off MEDIUM"],
+    ),
+    (
+        "SET @old = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0; INSERT INTO a VALUES (1)",
+        &["integrity-checks-off MEDIUM"],
+    ),
+    (
+        "SET FOREIGN_KEY_CHECKS = 0; CREATE TABLE a (x INT); SET FOREIGN_KEY_CHECKS = 1",
+        &[],
+    ),
+    ("SET FOREIGN_KEY_CHECKS = 1; INSERT INTO a VALUES (1)", &[]),
+    // Transactions
+    (
+        "START TRANSACTION; INSERT INTO a VALUES (1); ALTER TABLE a ADD COLUMN x INT; \
+         ALTER TABLE a ADD COLUMN y INT; COMMIT",
+        &["implicit-commit MEDIUM"],
+    ),
+    ("BEGIN; ALTER TABLE a ADD COLUMN x INT; COMMIT", &[]),
+    (
+        "START TRANSACTION; INSERT INTO a VALUES (1); COMMIT; ALTER TABLE a ADD COLUMN x INT",
+        &[],
+    ),
     ("DROP TEMPORARY TABLE a", &[]),
     ("DELETE FROM a LIMIT 100", &[]),
     // A new key column is numbered, so there are no duplicates.
@@ -450,6 +632,21 @@ const MYSQL: &[(&str, &[&str])] = &[
     ("DROP PROCEDURE p", &["drop-object MEDIUM"]),
 ];
 
+/// Where the two differ: MySQL, then MariaDB.
+const MYSQL_OR_MARIADB: &[(&str, &[&str], &[&str])] = &[
+    (
+        "ALTER TABLE a ADD COLUMN x INT CHECK (x > 0)",
+        &["add-check-constraint HIGH"],
+        &[],
+    ),
+    // MySQL ignores the reference.
+    (
+        "ALTER TABLE a ADD COLUMN x INT REFERENCES b (id)",
+        &[],
+        &["add-foreign-key HIGH"],
+    ),
+];
+
 const SQLITE: &[(&str, &[&str])] = &[
     ("ALTER TABLE a ADD COLUMN x INTEGER", &[]),
     ("ALTER TABLE a ADD COLUMN x INTEGER NOT NULL DEFAULT 0", &[]),
@@ -492,6 +689,10 @@ fn postgresql_rules() {
 fn mysql_rules() {
     check(MySQL, MYSQL);
     check(MariaDB, MYSQL);
+    for (sql, mysql, mariadb) in MYSQL_OR_MARIADB {
+        check(MySQL, &[(sql, mysql)]);
+        check(MariaDB, &[(sql, mariadb)]);
+    }
 }
 
 #[test]
@@ -500,7 +701,11 @@ fn sqlite_rules() {
 }
 
 /// Rules that need several statements or a special configuration.
-const TESTED_ELSEWHERE: &[&str] = &["table-rebuild", "drop-without-if-exists"];
+const TESTED_ELSEWHERE: &[&str] = &[
+    "table-rebuild",
+    "drop-without-if-exists",
+    "missing-lock-timeout",
+];
 
 #[test]
 fn every_rule_is_tested() {
@@ -585,8 +790,140 @@ fn tables_created_in_the_same_file_are_exempt() {
             PostgreSQL,
             "CREATE TABLE IF NOT EXISTS a (id INT); CREATE INDEX i ON a (id);"
         ),
-        ["create-index-not-concurrent MEDIUM"]
+        ["create-index-not-concurrent HIGH"]
     );
+}
+
+#[test]
+fn python_steps_of_django_are_reported() {
+    let sql = "BEGIN;\n--\n-- Raw Python operation\n--\n\
+               -- THIS OPERATION CANNOT BE WRITTEN AS SQL\nCOMMIT;";
+    let findings = analyze_with(relaxed(), PostgreSQL, sql);
+    assert_eq!(describe(&findings), ["unparsed-statement MEDIUM"]);
+    assert_eq!(findings[0].line, Some(5));
+    assert!(findings[0].description.contains("Python"));
+
+    // The code may have filled the column with duplicates.
+    let sql = "ALTER TABLE a ADD COLUMN x TEXT;\n\
+               -- THIS OPERATION CANNOT BE WRITTEN AS SQL\n\
+               CREATE UNIQUE INDEX CONCURRENTLY i ON a (x);";
+    assert_eq!(
+        found(PostgreSQL, sql),
+        ["unparsed-statement MEDIUM", "create-unique-index LOW"]
+    );
+}
+
+#[test]
+fn a_partition_filled_before_it_is_attached_is_scanned() {
+    let attach = "ALTER TABLE a ATTACH PARTITION p FOR VALUES FROM (1) TO (2);";
+    let create = "CREATE TABLE p (LIKE a);";
+    assert_eq!(found(PostgreSQL, &format!("{create} {attach}")), [""; 0]);
+    assert_eq!(
+        found(
+            PostgreSQL,
+            &format!("{create} INSERT INTO p SELECT * FROM b; {attach}")
+        ),
+        ["partition-change MEDIUM"]
+    );
+}
+
+#[test]
+fn new_columns_have_no_duplicates() {
+    let add = "ALTER TABLE a ADD COLUMN x TEXT;";
+    let index = "CREATE UNIQUE INDEX CONCURRENTLY i ON a (x);";
+    assert_eq!(found(PostgreSQL, &format!("{add} {index}")), [""; 0]);
+    for sql in [
+        format!("{add} UPDATE a SET x = y WHERE id < 9; {index}"),
+        format!("{add} WITH b AS (SELECT 1) UPDATE a SET x = y WHERE id < 9; {index}"),
+        format!("ALTER TABLE a ADD COLUMN x TEXT DEFAULT 'a'; {index}"),
+        format!("ALTER TABLE b ADD COLUMN x TEXT; {index}"),
+        format!("ALTER TABLE a ADD COLUMN IF NOT EXISTS x TEXT; {index}"),
+        format!("{add} CREATE UNIQUE INDEX CONCURRENTLY i ON a (x) NULLS NOT DISTINCT"),
+    ] {
+        assert_eq!(
+            found(PostgreSQL, &sql),
+            ["create-unique-index LOW"],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn constraints_of_the_same_file_protected_nothing_yet() {
+    let add = "ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0) NOT VALID;";
+    assert_eq!(
+        found(
+            PostgreSQL,
+            &format!("{add} ALTER TABLE a DROP CONSTRAINT c;")
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        found(
+            PostgreSQL,
+            &format!("{add} ALTER TABLE b DROP CONSTRAINT c;")
+        ),
+        ["drop-constraint MEDIUM"]
+    );
+}
+
+/// How often the rule reports, with the default configuration.
+fn timeouts(database: DatabaseKind, sql: &str) -> usize {
+    analyze_with(RulesConfig::default(), database, sql)
+        .iter()
+        .filter(|f| f.rule_id == "missing-lock-timeout")
+        .count()
+}
+
+#[test]
+fn waiting_without_a_limit_is_reported_once() {
+    let alter = "ALTER TABLE a ADD COLUMN x INT;";
+    for sql in [
+        alter.to_string(),
+        format!("{alter} ALTER TABLE b ADD COLUMN x INT;"),
+        format!("{alter} SET lock_timeout = '5s';"),
+        format!("SET lock_timeout = 0; {alter}"),
+        format!("SET lock_timeout = '0s'; {alter}"),
+        format!("SET lock_timeout = '5s'; RESET lock_timeout; {alter}"),
+        format!("SET lock_timeout = '5s'; SET lock_timeout TO DEFAULT; {alter}"),
+        format!("BEGIN; SET LOCAL lock_timeout = '5s'; COMMIT; {alter}"),
+        "CREATE TABLE b (x INT REFERENCES a (id)); DROP INDEX i;".to_string(),
+        "DROP TABLE a".to_string(),
+        "CREATE INDEX i ON a (x)".to_string(),
+    ] {
+        assert_eq!(timeouts(PostgreSQL, &sql), 1, "{sql}");
+    }
+    for sql in [
+        format!("SET lock_timeout = '5s'; {alter}"),
+        format!("SET lock_timeout TO 500; {alter}"),
+        format!("SET SESSION statement_timeout = '1min'; {alter}"),
+        format!("BEGIN; SET LOCAL lock_timeout = '5s'; {alter} COMMIT;"),
+        format!("SELECT set_config('lock_timeout', '5s', false); {alter}"),
+        format!("SELECT pg_catalog.set_config('lock_timeout', '5s', false); {alter}"),
+        format!("CREATE TABLE a (y INT); {alter}"),
+        "ALTER TABLE a VALIDATE CONSTRAINT c".to_string(),
+        "ALTER TABLE a SET (fillfactor = 70)".to_string(),
+        "ALTER TABLE a ALTER COLUMN x SET STATISTICS 500".to_string(),
+        "ALTER TABLE a DETACH PARTITION p CONCURRENTLY".to_string(),
+        "CREATE INDEX CONCURRENTLY i ON a (x)".to_string(),
+        "UPDATE a SET x = 1 WHERE y = 2".to_string(),
+    ] {
+        assert_eq!(timeouts(PostgreSQL, &sql), 0, "{sql}");
+    }
+
+    assert_eq!(timeouts(MySQL, alter), 1);
+    for sql in [
+        format!("SET SESSION lock_wait_timeout = 5; {alter}"),
+        format!("SET @@session.lock_wait_timeout = 5; {alter}"),
+    ] {
+        assert_eq!(timeouts(MySQL, &sql), 0, "{sql}");
+    }
+    assert_eq!(
+        timeouts(MariaDB, "ALTER TABLE a WAIT 5 ADD COLUMN x INT"),
+        0
+    );
+    // SQLite has one writer at a time and no queue.
+    assert_eq!(timeouts(SQLite, alter), 0);
 }
 
 #[test]
@@ -756,8 +1093,30 @@ fn validated_constraint_makes_set_not_null_cheap() {
              ALTER TABLE a ALTER COLUMN x SET NOT NULL;\n\
              ALTER TABLE b ALTER COLUMN x SET NOT NULL;"
         ),
-        ["set-not-null LOW", "set-not-null HIGH"]
+        ["set-not-null HIGH"]
     );
+    let set = "ALTER TABLE a ALTER COLUMN x SET NOT NULL;";
+    // The definition is in an earlier file.
+    assert_eq!(
+        found(
+            PostgreSQL,
+            &format!("ALTER TABLE a VALIDATE CONSTRAINT c; {set}")
+        ),
+        ["set-not-null LOW"]
+    );
+    for sql in [
+        // Another column
+        format!("ALTER TABLE a ADD CONSTRAINT c CHECK (y IS NOT NULL); {set}"),
+        // Not checked, or gone again
+        format!("ALTER TABLE a ADD CONSTRAINT c CHECK (x IS NOT NULL) NOT VALID; {set}"),
+        format!(
+            "ALTER TABLE a ADD CONSTRAINT c CHECK (x IS NOT NULL) NOT VALID; \
+             ALTER TABLE a VALIDATE CONSTRAINT c; ALTER TABLE a DROP CONSTRAINT c; {set}"
+        ),
+    ] {
+        let found = found(PostgreSQL, &sql);
+        assert_eq!(found.last().unwrap(), "set-not-null HIGH", "{sql}");
+    }
 }
 
 #[test]
@@ -766,14 +1125,14 @@ fn configuration_changes_severities() {
     let config = || RulesConfig {
         disallow_drop_table: false,
         disallow_truncate: false,
-        require_concurrent_index: true,
+        require_concurrent_index: false,
         ..RulesConfig::default()
     };
     assert_eq!(severity(config(), "DROP TABLE a"), Severity::High);
     assert_eq!(severity(config(), "TRUNCATE a"), Severity::High);
     assert_eq!(
         severity(config(), "CREATE INDEX i ON a (x)"),
-        Severity::High
+        Severity::Medium
     );
 }
 

@@ -95,6 +95,52 @@ pub fn upper_words(sql: &str, literals: Literals) -> Vec<String> {
         .collect()
 }
 
+/// The string literals of `sql` without their quotes. Those in dollar-quoted
+/// bodies are left out.
+pub fn literals(sql: &str) -> Vec<String> {
+    let chars: Vec<(usize, char)> = sql.char_indices().collect();
+    let at = |i: usize| chars.get(i).map(|c| c.1);
+    let find = |from: usize, quote: char| {
+        (from..chars.len())
+            .find(|&j| at(j) == Some(quote))
+            .unwrap_or(chars.len())
+    };
+    let mut literals = Vec::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        match c {
+            '-' if at(i + 1) == Some('-') => i = find(i, '\n'),
+            '/' if at(i + 1) == Some('*') => {
+                i += 2;
+                while i < chars.len() && !(at(i) == Some('*') && at(i + 1) == Some('/')) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '"' | '`' => i = find(i + 1, c),
+            '$' => i = dollar_quote_end(&chars, i).unwrap_or(i + 1) - 1,
+            '\'' => {
+                let mut text = String::new();
+                i += 1;
+                while let Some(c) = at(i) {
+                    if c == '\'' {
+                        if at(i + 1) != Some('\'') {
+                            break;
+                        }
+                        i += 1;
+                    }
+                    text.push(c);
+                    i += 1;
+                }
+                literals.push(text);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    literals
+}
+
 /// Whether `phrase` occurs in `words` as consecutive words.
 pub fn contains_phrase(words: &[String], phrase: &[&str]) -> bool {
     words.windows(phrase.len()).any(|w| w == phrase)
@@ -144,6 +190,16 @@ mod tests {
         assert_eq!(texts(sql, Literals::Skip), ["DO", "LANGUAGE", "sql"]);
         let all = upper_words(sql, Literals::Include);
         assert!(contains_phrase(&all, &["DROP", "TABLE"]));
+    }
+
+    #[test]
+    fn finds_string_literals() {
+        assert_eq!(
+            literals("SELECT 'a', \"b'\", /* 'c' */ 'it''s' -- 'd'\n, $$ 'e' $$, $1, 'سلام'"),
+            ["a", "it's", "سلام"]
+        );
+        assert_eq!(literals("SELECT 'open"), ["open"]);
+        assert_eq!(literals("SELECT /* open"), [""; 0]);
     }
 
     #[test]

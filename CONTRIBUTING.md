@@ -46,9 +46,20 @@ The project is split into small crates, listed in the [README](README.md#archite
 
 Tests fail when a rule is not tested or not documented, and the site is not built without the page.
 
+## The MySQL Corpus
+
+`bench/mysql` holds labelled migrations for MySQL and MariaDB, described in its [README](bench/README.md). A test lists every risk that is missed and every false alarm. Update that list when a rule changes, then write the table again:
+
+```bash
+cargo build --release
+python3 bench/run.py
+```
+
+A new or changed file needs a check on real servers, with Docker: `python3 bench/verify.py NAME`.
+
 ## The Website
 
-`site/build.py` builds it from `docs/rules.md` and `site/rules.toml`, and runs `altermath` on every example. It needs Python 3.11 or newer:
+`site/build.py` builds it from `docs/rules.md`, `site/rules.toml` and `site/django.html`, and runs `altermath` on every example. It needs Python 3.11 or newer:
 
 ```bash
 cargo build --release

@@ -5,9 +5,10 @@
 
 use altermath_core::{Finding, RiskCategory, RollbackDifficulty, Severity};
 use altermath_parser::words::{contains_phrase, scan_words, upper_words, Literals};
-use altermath_parser::ParsedStatement;
+use altermath_parser::{is_missing_sql, ParsedStatement};
 
 use crate::scope::{NewIndex, Scope};
+use crate::session::setting;
 
 /// Statements that remove data, wherever they appear in the text.
 const DESTRUCTIVE: &[&[&str]] = &[
@@ -40,9 +41,9 @@ const HARMLESS: &[&str] = &[
     "RESET",
     "REVOKE",
     "SECURITY",
-    "SET",
     "SHOW",
     "START",
+    "UNLOCK",
     "USE",
     "VACUUM",
 ];
@@ -89,14 +90,10 @@ const CREATABLE: &[&str] = &[
 ];
 
 pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
-    let names: Vec<String> = scan_words(&parsed.sql, Literals::Skip)
-        .into_iter()
-        .map(|w| w.text)
-        .collect();
-    let text = Text {
-        upper: names.iter().map(|n| n.to_uppercase()).collect(),
-        names,
-    };
+    if is_missing_sql(&parsed.sql) {
+        return vec![missing_sql(scope, parsed)];
+    }
+    let text = Text::of(&parsed.sql);
     if let Some(findings) = recognize(scope, &text, parsed) {
         return findings;
     }
@@ -127,6 +124,26 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
 
 pub(crate) fn has_word(sql: &str, word: &str) -> bool {
     upper_words(sql, Literals::Skip).iter().any(|w| w == word)
+}
+
+/// Reports a step that Django runs as Python code.
+fn missing_sql(scope: &Scope, parsed: &ParsedStatement) -> Finding {
+    let description = "It runs Python code, such as RunPython, and what that changes is not in \
+                       the file.";
+    let recommendation = "Read the code. Change rows in batches, in a migration of its own with \
+                          atomic = False.";
+    let mut finding = unparsed(scope, parsed, &[], false);
+    finding.title = "A step of this migration has no SQL".into();
+    finding.description = description.into();
+    finding.technical_explanation = if scope.postgres() && scope.file.in_transaction {
+        "Django prints this comment in place of the step. It runs in the same transaction, so \
+         locks of earlier statements are held until the code is done."
+    } else {
+        "Django prints this comment in place of the step."
+    }
+    .into();
+    finding.recommendation = recommendation.into();
+    finding
 }
 
 /// Reports a statement that needs to be read by a person.
@@ -176,34 +193,50 @@ fn unparsed(
 }
 
 /// Upper-cased keywords next to the original spelling.
-struct Text {
-    upper: Vec<String>,
-    names: Vec<String>,
+pub(crate) struct Text {
+    pub upper: Vec<String>,
+    pub names: Vec<String>,
+    /// Where each word ends in the source.
+    ends: Vec<usize>,
 }
 
 impl Text {
-    fn is(&self, at: usize, word: &str) -> bool {
+    pub fn of(sql: &str) -> Self {
+        let words = scan_words(sql, Literals::Skip);
+        Self {
+            upper: words.iter().map(|w| w.text.to_uppercase()).collect(),
+            ends: words.iter().map(|w| w.end).collect(),
+            names: words.into_iter().map(|w| w.text).collect(),
+        }
+    }
+
+    /// Byte offset where a word ends, or 0 if there is none.
+    pub fn end(&self, at: usize) -> usize {
+        self.ends.get(at).copied().unwrap_or(0)
+    }
+
+    pub fn is(&self, at: usize, word: &str) -> bool {
         self.upper.get(at).is_some_and(|w| w == word)
     }
 
-    fn starts(&self, at: usize, phrase: &[&str]) -> bool {
+    pub fn starts(&self, at: usize, phrase: &[&str]) -> bool {
         phrase.iter().enumerate().all(|(i, w)| self.is(at + i, w))
     }
 
-    fn has(&self, word: &str) -> bool {
+    pub fn has(&self, word: &str) -> bool {
         self.upper.iter().any(|w| w == word)
     }
 
-    fn position(&self, word: &str) -> Option<usize> {
+    pub fn position(&self, word: &str) -> Option<usize> {
         self.upper.iter().position(|w| w == word)
     }
 
-    fn name(&self, at: usize) -> &str {
+    pub fn name(&self, at: usize) -> &str {
         self.names.get(at).map_or("unknown", String::as_str)
     }
 
     /// Position after optional words such as `IF EXISTS`.
-    fn skip(&self, mut at: usize, optional: &[&[&str]]) -> usize {
+    pub fn skip(&self, mut at: usize, optional: &[&[&str]]) -> usize {
         for phrase in optional {
             if self.starts(at, phrase) {
                 at += phrase.len();
@@ -256,6 +289,13 @@ fn recognize(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec
             "Rely on the locks the statements take themselves.",
             Severity::Medium,
         )]),
+        "SET" => Some(checks_turned_off(scope, &parsed.sql).into_iter().collect()),
+        "OPTIMIZE" if scope.mysql() => {
+            let at = text.skip(1, &[&["NO_WRITE_TO_BINLOG"], &["LOCAL"], &["TABLE"]]);
+            Some(vec![scope.rebuild(text.name(at), "OPTIMIZE TABLE")])
+        }
+        // With REPLACE it deletes rows that have the same key.
+        "LOAD" if !text.has("REPLACE") => Some(Vec::new()),
         "REFRESH" => Some(if text.has("CONCURRENTLY") {
             Vec::new()
         } else {
@@ -283,6 +323,57 @@ fn recognize(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec
         word if HARMLESS.contains(&word) => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// `SET` that turns foreign keys off.
+fn checks_turned_off(scope: &Scope, sql: &str) -> Option<Finding> {
+    if !scope.file.outline.changes_after(scope.file.position) {
+        return None;
+    }
+    if scope.mysql() {
+        let value = setting(sql, "foreign_key_checks")?;
+        ["0", "OFF", "FALSE"]
+            .contains(&value.as_str())
+            .then(|| scope.checks_off("FOREIGN_KEY_CHECKS = 0", true, None))
+    } else if scope.postgres() {
+        let value = setting(sql, "session_replication_role")?;
+        (value == "REPLICA")
+            .then(|| scope.checks_off("session_replication_role = replica", true, None))
+    } else {
+        None
+    }
+}
+
+/// PostgreSQL 18: `ALTER TABLE a ADD [CONSTRAINT c] NOT NULL x`, as table, name
+/// and column.
+pub(crate) fn not_null_constraint(
+    parsed: &ParsedStatement,
+) -> Option<(String, Option<String>, String)> {
+    let text = Text::of(&parsed.sql);
+    if !text.starts(0, &["ALTER", "TABLE"]) {
+        return None;
+    }
+    let table = text.skip(2, &[&["IF", "EXISTS"], &["ONLY"]]);
+    if !text.is(table + 1, "ADD") {
+        return None;
+    }
+    let named = text.is(table + 2, "CONSTRAINT");
+    let at = if named { table + 4 } else { table + 2 };
+    text.starts(at, &["NOT", "NULL"]).then(|| {
+        (
+            text.name(table).to_string(),
+            named.then(|| text.name(table + 3).to_string()),
+            text.name(at + 2).to_string(),
+        )
+    })
+}
+
+/// `ALTER TABLE a VALIDATE CONSTRAINT c`, as table and name.
+pub(crate) fn validated_constraint(parsed: &ParsedStatement) -> Option<(String, String)> {
+    let text = Text::of(&parsed.sql);
+    let at = text.position("VALIDATE").filter(|&at| at > 2)?;
+    (text.starts(0, &["ALTER", "TABLE"]) && text.is(at + 1, "CONSTRAINT"))
+        .then(|| (text.name(at - 1).to_string(), text.name(at + 2).to_string()))
 }
 
 /// `CALL`, which is as risky as the body of the procedure.
@@ -328,7 +419,9 @@ fn create(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
                 vec![scope.fulltext_index(table)]
             });
         }
-        let name = text.skip(index + 1, &[&["CONCURRENTLY"], &["IF", "NOT", "EXISTS"]]);
+        let concurrent = text.is(index + 1, "CONCURRENTLY");
+        let start = if concurrent { index + 2 } else { index + 1 };
+        let name = text.skip(start, &[&["IF", "NOT", "EXISTS"]]);
         let table = text.skip(on + 1, &[&["ONLY"]]);
         return Some(scope.create_index(&NewIndex {
             name: if name < on {
@@ -338,7 +431,9 @@ fn create(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
             },
             table: text.name(table).to_string(),
             unique: text.is(1, "UNIQUE"),
-            concurrent: text.is(index + 1, "CONCURRENTLY"),
+            concurrent,
+            if_not_exists: name > start,
+            no_duplicates: false,
         }));
     }
     text.upper
@@ -376,7 +471,7 @@ fn drop_statement(scope: &Scope, text: &Text) -> Option<Vec<Finding>> {
         "TABLE" => scope.drop_table(name),
         "SCHEMA" | "DATABASE" => vec![scope.drop_schema(kind, name)],
         "OWNED" => vec![scope.drop_schema("OWNED BY", name)],
-        "INDEX" => scope.drop_index(name, concurrent),
+        "INDEX" => scope.drop_index(name, concurrent, if_exists),
         "VIEW" | "MATERIALIZED VIEW" => vec![scope.drop_view(kind, name, cascade)],
         "PREPARE" => return None,
         _ => vec![scope.drop_object(kind, name, cascade)],
@@ -485,6 +580,8 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
 
     let is = |phrase: &[&str]| text.starts(action, phrase);
     let findings = match text.upper.get(action)?.as_str() {
+        // There are no rows to check.
+        "ATTACH" if is_empty(scope, text.name(action + 2)) => Vec::new(),
         "ATTACH" => vec![scope.partition_change(table, "ATTACH")],
         "DETACH" if text.has("CONCURRENTLY") || text.has("FINALIZE") => Vec::new(),
         "DETACH" => vec![scope.partition_change(table, "DETACH")],
@@ -499,7 +596,7 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
             vec![scope.drop_constraint(table, text.name(action + 2), false)]
         }
         "DROP" if is(&["DROP", "INDEX"]) || is(&["DROP", "KEY"]) => {
-            scope.drop_index(text.name(action + 2), false)
+            scope.drop_index(text.name(action + 2), false, false)
         }
         "SET" if is(&["SET", "SCHEMA"]) => scope
             .rename_object("TABLE", table, &format!("schema {}", text.name(action + 2)))
@@ -516,18 +613,18 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
             "STATISTICS" | "WITHOUT" => Vec::new(),
             _ => return None,
         },
-        "ENGINE" | "CONVERT" | "FORCE" | "ROW_FORMAT" if scope.mysql() => {
-            let what = text.upper[action].as_str();
-            vec![scope.rewrite(
-                table,
-                what,
-                "Use gh-ost or pt-online-schema-change to copy the table online.",
-            )]
+        _ if scope.mysql() && mysql_action(scope, text, table, action).is_some() => {
+            mysql_action(scope, text, table, action)?
         }
-        "ADD" if contains_phrase(&text.upper, &["USING", "INDEX"]) => Vec::new(),
-        "ADD" if text.has("EXCLUDE") => {
-            vec![scope.unique_constraint(table, "EXCLUDE constraint")]
-        }
+        "ADD" => match not_null_constraint(parsed) {
+            Some(_) if parsed.not_valid => Vec::new(),
+            Some((_, _, column)) => vec![scope.set_not_null(table, &column)],
+            None if contains_phrase(&text.upper, &["USING", "INDEX"]) => Vec::new(),
+            None if text.has("EXCLUDE") => {
+                vec![scope.unique_constraint(table, "EXCLUDE constraint")]
+            }
+            None => return None,
+        },
         "ALTER" => {
             let column = text.skip(action + 1, &[&["COLUMN"]]);
             let change = column + 1;
@@ -553,6 +650,43 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
         _ => return None,
     };
     Some(findings)
+}
+
+/// Whether the file creates the table and copies no rows to it.
+fn is_empty(scope: &Scope, table: &str) -> bool {
+    scope.file.is_new(table) && !scope.file.outline.is_filled(table, scope.file.position)
+}
+
+/// Actions of `ALTER TABLE` that only MySQL and MariaDB have.
+fn mysql_action(scope: &Scope, text: &Text, table: &str, action: usize) -> Option<Vec<Finding>> {
+    const COPY: &str = "Use gh-ost or pt-online-schema-change to copy the table online.";
+    let is = |phrase: &[&str]| text.starts(action, phrase);
+    let word = text.upper.get(action)?.as_str();
+    Some(match word {
+        "ENGINE" if text.is(action + 1, "INNODB") => vec![scope.rebuild(table, "ENGINE=InnoDB")],
+        "FORCE" | "ROW_FORMAT" => vec![scope.rebuild(table, word)],
+        "OPTIMIZE" => vec![scope.rebuild(table, "OPTIMIZE PARTITION")],
+        "ENGINE" | "CONVERT" => vec![scope.rewrite(table, word, COPY)],
+        "PARTITION" => vec![scope.rewrite(table, "PARTITION BY", COPY)],
+        "REMOVE" => vec![scope.rewrite(table, "REMOVE PARTITIONING", COPY)],
+        "REORGANIZE" | "REBUILD" | "COALESCE" => vec![scope.partition_rebuild(table, word)],
+        // The rows of a table without ranges are spread anew.
+        "ADD" if is(&["ADD", "PARTITION", "PARTITIONS"]) => {
+            vec![scope.partition_rebuild(table, "ADD")]
+        }
+        "ADD" if is(&["ADD", "PARTITION"]) => Vec::new(),
+        "EXCHANGE" => vec![scope.partition_change(table, "EXCHANGE")],
+        // Indexes on expressions
+        "ADD" if is(&["ADD", "INDEX"]) || is(&["ADD", "KEY"]) => Vec::new(),
+        "ADD" if is(&["ADD", "UNIQUE"]) && !text.has("IGNORE") => {
+            vec![scope.unique_constraint(table, "UNIQUE constraint")]
+        }
+        // ALTER INDEX i INVISIBLE, and defaults for new columns or statements
+        "ALTER" if is(&["ALTER", "INDEX"]) => Vec::new(),
+        "ALGORITHM" | "ANALYZE" | "CHARACTER" | "CHARSET" | "CHECK" | "COLLATE" | "DEFAULT"
+        | "LOCK" => Vec::new(),
+        _ => return None,
+    })
 }
 
 /// Whether the word at `index` is directly followed by `(`.

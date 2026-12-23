@@ -1,0 +1,2208 @@
+{
+ "add-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.15
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "add-column-with-default": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.05,
+   "loses": false,
+   "seconds": 0.59
+  }
+ },
+ "add-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.05,
+   "loses": false,
+   "seconds": 0.34
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.34
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.48
+  }
+ },
+ "add-partition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.06,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "add-rows": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.06
+  }
+ },
+ "add-unique-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.28
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.45
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.43
+  }
+ },
+ "add-virtual-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.1
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "algorithm-copy": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.05,
+   "loses": false,
+   "seconds": 0.88
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.69,
+   "loses": false,
+   "seconds": 0.83
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.04,
+   "loses": false,
+   "seconds": 1.13
+  }
+ },
+ "auto-increment-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.41,
+   "loses": false,
+   "seconds": 0.53
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.56,
+   "loses": false,
+   "seconds": 0.64
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.89,
+   "loses": false,
+   "seconds": 0.96
+  }
+ },
+ "change-column-name": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.11
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.1
+  }
+ },
+ "check-constraint": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 1.05
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.69,
+   "loses": false,
+   "seconds": 0.82
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.73,
+   "loses": false,
+   "seconds": 1.79
+  }
+ },
+ "check-on-new-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.68,
+   "loses": false,
+   "seconds": 1.76
+  }
+ },
+ "column-charset": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.05,
+   "loses": false,
+   "seconds": 0.85
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.76,
+   "loses": false,
+   "seconds": 0.88
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.09,
+   "loses": false,
+   "seconds": 1.17
+  }
+ },
+ "convert-charset": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.82
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.09,
+   "loses": false,
+   "seconds": 1.51
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.07,
+   "loses": false,
+   "seconds": 1.15
+  }
+ },
+ "create-fulltext-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.8,
+   "loses": false,
+   "seconds": 0.93
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.81,
+   "loses": false,
+   "seconds": 0.95
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.57,
+   "loses": false,
+   "seconds": 1.68
+  }
+ },
+ "create-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.36
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.37
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.06,
+   "loses": false,
+   "seconds": 0.43
+  }
+ },
+ "create-index-online": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.34
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.35
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.43
+  }
+ },
+ "create-table": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.15
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.11
+  }
+ },
+ "ddl-in-transaction": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.06
+  }
+ },
+ "delete-all-rows": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.6
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": true,
+   "seconds": 0.61
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.79
+  }
+ },
+ "delete-in-batches": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.19
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.2
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.24
+  }
+ },
+ "drop-column": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.11
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": true,
+   "seconds": 0.11
+  }
+ },
+ "drop-default": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "drop-default-of-new-column": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.16
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "drop-foreign-key": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.09
+  }
+ },
+ "drop-partition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.06,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.1
+  }
+ },
+ "drop-primary-key": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.51,
+   "loses": false,
+   "seconds": 1.4
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.48,
+   "loses": false,
+   "seconds": 0.56
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.75,
+   "loses": false,
+   "seconds": 0.72
+  }
+ },
+ "drop-table": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.1
+  }
+ },
+ "drop-unique-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.11
+  }
+ },
+ "drop-view": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.14
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.06
+  }
+ },
+ "enum-append": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "enum-append-instant": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "enum-reorder": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.09,
+   "loses": false,
+   "seconds": 0.85
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.75,
+   "loses": false,
+   "seconds": 0.87
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.24,
+   "loses": false,
+   "seconds": 1.3
+  }
+ },
+ "exchange-partition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.11
+  }
+ },
+ "foreign-key": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 1.1
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.99,
+   "loses": false,
+   "seconds": 1.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.76,
+   "loses": false,
+   "seconds": 1.81
+  }
+ },
+ "fulltext-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.87,
+   "loses": false,
+   "seconds": 0.99
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.81,
+   "loses": false,
+   "seconds": 0.93
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 2.32,
+   "loses": false,
+   "seconds": 2.39
+  }
+ },
+ "guarded-add-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.09
+  }
+ },
+ "hide-index": {
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.16
+  }
+ },
+ "ignore-duplicates": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.83,
+   "loses": true,
+   "seconds": 1.96
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.9,
+   "loses": true,
+   "seconds": 2.02
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": "ERROR 1064 (42000) at line 7: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'IGNORE TABLE orders ADD UNIQUE KEY orders_customer_once (customer_id)' at line 1",
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.05
+  }
+ },
+ "ignore-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.13
+  }
+ },
+ "load-without-checks": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.07
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "lock-shared": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.67,
+   "loses": false,
+   "seconds": 0.8
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.82,
+   "loses": false,
+   "seconds": 0.97
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.88,
+   "loses": false,
+   "seconds": 0.97
+  }
+ },
+ "lock-tables": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.65,
+   "loses": false,
+   "seconds": 0.77
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.58,
+   "loses": false,
+   "seconds": 0.71
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.34,
+   "loses": false,
+   "seconds": 1.39
+  }
+ },
+ "modify-loses-attributes": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.65
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.67
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": true,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.97
+  }
+ },
+ "no-lock-timeout": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 4.46,
+   "loses": false,
+   "seconds": 4.58
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 4.48,
+   "loses": false,
+   "seconds": 4.58
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 4.58,
+   "loses": false,
+   "seconds": 4.87
+  }
+ },
+ "not-null-online": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.05,
+   "loses": false,
+   "seconds": 0.59
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.69
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.86
+  }
+ },
+ "other-engine": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.95
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.88,
+   "loses": false,
+   "seconds": 1.01
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.87,
+   "loses": false,
+   "seconds": 0.96
+  }
+ },
+ "partition-by": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.6
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.57,
+   "loses": false,
+   "seconds": 0.71
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.93,
+   "loses": false,
+   "seconds": 1.01
+  }
+ },
+ "prepared-drop-column": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.12
+  }
+ },
+ "procedure-that-deletes": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": true,
+   "seconds": 0.57
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": true,
+   "seconds": 0.64
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": true,
+   "seconds": 0.83
+  }
+ },
+ "rebuild-table": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.59
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.7
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.17,
+   "loses": false,
+   "seconds": 1.07
+  }
+ },
+ "rebuild-table-online": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.56
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.64
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 1.07
+  }
+ },
+ "reference-on-new-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 1.34
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.09,
+   "loses": false,
+   "seconds": 1.22
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "remove-partitioning": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.47
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.33,
+   "loses": false,
+   "seconds": 0.46
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.51,
+   "loses": false,
+   "seconds": 0.61
+  }
+ },
+ "rename-column": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.08
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.1
+  }
+ },
+ "rename-index": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.15
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.09
+  }
+ },
+ "rename-table": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": true,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.2,
+   "loses": true,
+   "seconds": 0.58
+  }
+ },
+ "reorganize-partition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.37,
+   "loses": false,
+   "seconds": 0.5
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.45,
+   "loses": false,
+   "seconds": 0.58
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.51,
+   "loses": false,
+   "seconds": 0.58
+  }
+ },
+ "replace-view": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.09
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.09
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.08
+  }
+ },
+ "required-column": {
+  "MariaDB 11.8": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": true,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.11
+  }
+ },
+ "set-default": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "short-lock-timeout": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": "ERROR 1205 (HY000) at line 8: Lock wait timeout exceeded; try restarting transaction",
+   "label_holds": true,
+   "longest_wait": 1.0,
+   "loses": false,
+   "seconds": 1.1
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": "ERROR 1205 (HY000) at line 8: Lock wait timeout exceeded; try restarting transaction",
+   "label_holds": true,
+   "longest_wait": 0.99,
+   "loses": false,
+   "seconds": 1.16
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": "ERROR 1205 (HY000) at line 8: Lock wait timeout exceeded; try restarting transaction",
+   "label_holds": true,
+   "longest_wait": 1.01,
+   "loses": false,
+   "seconds": 1.11
+  }
+ },
+ "stored-column": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.06,
+   "loses": false,
+   "seconds": 1.28
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.9,
+   "loses": false,
+   "seconds": 0.99
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.2,
+   "loses": false,
+   "seconds": 1.29
+  }
+ },
+ "table-default-charset": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.03,
+   "loses": false,
+   "seconds": 0.23
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.07
+  }
+ },
+ "truncate-partition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.09,
+   "loses": true,
+   "seconds": 0.32
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.09,
+   "loses": true,
+   "seconds": 0.23
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.12
+  }
+ },
+ "truncate-table": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.06,
+   "loses": true,
+   "seconds": 0.41
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": true,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": true,
+   "seconds": 0.11
+  }
+ },
+ "two-changes": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.06,
+   "loses": false,
+   "seconds": 1.84
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.69,
+   "loses": false,
+   "seconds": 0.82
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 2.47,
+   "loses": false,
+   "seconds": 2.52
+  }
+ },
+ "type-change": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.15,
+   "loses": false,
+   "seconds": 1.17
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.68,
+   "loses": false,
+   "seconds": 0.82
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.18,
+   "loses": false,
+   "seconds": 1.27
+  }
+ },
+ "update-all-rows": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.58,
+   "loses": false,
+   "seconds": 0.67
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.5,
+   "loses": false,
+   "seconds": 0.62
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.28,
+   "loses": false,
+   "seconds": 1.36
+  }
+ },
+ "update-most-rows": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.76,
+   "loses": false,
+   "seconds": 0.86
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.55,
+   "loses": false,
+   "seconds": 0.68
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 2.32,
+   "loses": false,
+   "seconds": 2.39
+  }
+ },
+ "update-one-row": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.1
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.02,
+   "loses": false,
+   "seconds": 0.09
+  }
+ },
+ "update-true-condition": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.5,
+   "loses": false,
+   "seconds": 0.59
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.51,
+   "loses": false,
+   "seconds": 0.64
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.49,
+   "loses": false,
+   "seconds": 1.6
+  }
+ },
+ "uuid-default": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.14,
+   "loses": false,
+   "seconds": 1.68
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.94,
+   "loses": false,
+   "seconds": 1.07
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": "ERROR 1674 (HY000) at line 7: Statement is unsafe because it uses a system function that may return a different value on the replica.",
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.06
+  }
+ },
+ "varchar-longer": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "varchar-longer-online": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.04,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.12
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.1
+  }
+ },
+ "varchar-past-255": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.0,
+   "loses": false,
+   "seconds": 0.11
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.01,
+   "loses": false,
+   "seconds": 0.13
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.67,
+   "loses": false,
+   "seconds": 1.75
+  }
+ },
+ "varchar-shorter": {
+  "MariaDB 11.8": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": false,
+   "longest_wait": 0.1,
+   "loses": false,
+   "seconds": 1.16
+  },
+  "MariaDB 11.8, as before 11.2": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 0.68,
+   "loses": false,
+   "seconds": 0.81
+  },
+  "MySQL 8.4": {
+   "breaks": false,
+   "check": false,
+   "error": null,
+   "label_holds": true,
+   "longest_wait": 1.29,
+   "loses": false,
+   "seconds": 1.38
+  }
+ }
+}

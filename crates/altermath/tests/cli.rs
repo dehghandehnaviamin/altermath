@@ -211,7 +211,7 @@ fn ci_enforces_the_configured_score() {
 
     let output = run(&dir, &["ci", "m.sql"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("score 75 is below the required 80"));
+    assert!(stderr(&output).contains("score 70 is below the required 80"));
 
     // The name used before 1.0 still works.
     write(
@@ -284,7 +284,7 @@ fn ignored_rules_and_severity_overrides_apply() {
     write(
         &dir,
         "altermath.toml",
-        "[rules]\nignore_rules = [\"drop-without-if-exists\"]\n\
+        "[rules]\nignore_rules = [\"drop-without-if-exists\", \"missing-lock-timeout\"]\n\
          [rules.severity_overrides]\ndrop-table = \"low\"\n",
     );
 
@@ -314,6 +314,79 @@ fn require_if_exists_can_be_turned_off() {
         "[rules]\nrequire_if_exists = false\n",
     );
     assert!(!flagged("without.sql"));
+}
+
+#[test]
+fn require_lock_timeout_can_be_turned_off() {
+    let dir = workdir("lock_timeout");
+    write(&dir, "m.sql", "ALTER TABLE users ADD COLUMN age INT;");
+    let args = ["analyze", "m.sql", "--format", "json"];
+    assert_eq!(rule_ids(&json(&dir, &args)), ["missing-lock-timeout"]);
+
+    write(
+        &dir,
+        "altermath.toml",
+        "[rules]\nrequire_lock_timeout = false\n",
+    );
+    assert!(rule_ids(&json(&dir, &args)).is_empty());
+}
+
+/// The labels in `bench/mysql` were checked on real servers. Every risk that is
+/// missed and every false alarm of Medium or higher is listed here.
+#[test]
+fn mysql_corpus_is_judged_as_before() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/mysql");
+    let mut missed = Vec::new();
+    let mut false_alarms = Vec::new();
+    let mut names: Vec<String> = std::fs::read_dir(&corpus)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "schema.sql")
+        .collect();
+    names.sort();
+    assert!(names.len() > 70);
+
+    for name in &names {
+        let sql = std::fs::read_to_string(corpus.join(name)).unwrap();
+        for dialect in ["mysql", "mariadb"] {
+            let label = format!("-- {dialect}: ");
+            let Some(label) = sql.lines().find_map(|line| line.strip_prefix(&label)) else {
+                continue;
+            };
+            let args = ["--dialect", dialect, "analyze", name, "--format", "json"];
+            let report = json(&corpus, &args);
+            let findings = report["findings"].as_array().unwrap();
+            let serious = findings.iter().any(|f| f["severity"] != "LOW");
+            let case = format!("{} {dialect}", name.trim_end_matches(".sql"));
+            match label {
+                "safe" if serious => false_alarms.push(case),
+                "safe" => {}
+                _ if findings.is_empty() => missed.push(case),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        missed,
+        [
+            "drop-default mysql",
+            "drop-default mariadb",
+            "update-most-rows mysql",
+            "update-most-rows mariadb",
+        ]
+    );
+    assert_eq!(
+        false_alarms,
+        [
+            "enum-append mysql",
+            "enum-append mariadb",
+            "rebuild-table mysql",
+            "rebuild-table mariadb",
+            "varchar-longer mysql",
+            "varchar-longer mariadb",
+            "varchar-past-255 mariadb",
+        ]
+    );
 }
 
 #[test]
@@ -382,7 +455,12 @@ fn a_statement_that_cannot_be_parsed_does_not_hide_the_others() {
 
     assert_eq!(
         rule_ids(&report),
-        ["unparsed-statement", "drop-table", "drop-without-if-exists"]
+        [
+            "unparsed-statement",
+            "drop-table",
+            "drop-without-if-exists",
+            "missing-lock-timeout"
+        ]
     );
     assert_eq!(report["findings"][1]["file"], "m.sql");
     assert_eq!(report["findings"][1]["line"], 3);

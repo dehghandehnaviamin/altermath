@@ -24,8 +24,19 @@ pub(crate) struct FileState {
     pub added: HashMap<(String, String), String>,
     /// Procedures called earlier in the file.
     pub called: HashSet<String>,
-    /// Tables with a constraint validated earlier in the file.
+    /// Constraints added earlier in the file, by table and name. The value is
+    /// the column that the constraint requires, if that is what it does.
+    pub constraints: HashMap<(String, String), Option<String>>,
+    /// Columns without NULL, as a constraint checked in this file proves.
+    pub proven: HashSet<(String, String)>,
+    /// Tables with a validated constraint that an earlier file added.
     pub validated: HashSet<String>,
+    /// Columns added earlier in the file that are still NULL in every row.
+    pub blank: HashSet<(String, String)>,
+    /// Words after `DROP INDEX` earlier in the file, among them the names.
+    pub dropped_indexes: HashSet<String>,
+    /// MySQL does not check foreign keys at the moment.
+    pub foreign_keys_off: bool,
     /// Required columns added with a default earlier in the file, as table and
     /// column.
     pub filled: HashSet<(String, String)>,
@@ -304,15 +315,26 @@ impl Scope<'_> {
         }
     }
 
-    pub fn drop_index(&self, index: &str, concurrent: bool) -> Vec<Finding> {
-        if self.is_replaced("INDEX", index, None) {
+    pub fn drop_index(&self, index: &str, concurrent: bool, if_exists: bool) -> Vec<Finding> {
+        // Clears away what a failed build left, so that the file can run again.
+        let retry = concurrent
+            && if_exists
+            && self
+                .file
+                .outline
+                .returns("INDEX CONCURRENTLY", index, self.file.position);
+        if self.is_replaced("INDEX", index, None) || (retry && !self.file.in_transaction) {
             return Vec::new();
         }
         let blocking = self.postgres() && !concurrent;
         let mut findings = vec![self
             .finding(
                 "drop-index",
-                Severity::Medium,
+                if concurrent {
+                    Severity::Low
+                } else {
+                    Severity::Medium
+                },
                 RiskCategory::Performance,
                 "sql-dropindex.html",
             )
@@ -552,6 +574,8 @@ impl Scope<'_> {
             table,
             unique,
             concurrent,
+            if_not_exists,
+            no_duplicates,
         } = index;
         let mut findings = Vec::new();
         if *concurrent {
@@ -562,6 +586,10 @@ impl Scope<'_> {
         }
         let objects = vec![format!("index:{name}"), format!("table:{table}")];
 
+        let cleared = self.file.dropped_indexes.contains(name);
+        if self.postgres() && *concurrent && *if_not_exists && !cleared {
+            findings.push(self.invalid_index_kept(name, table, *unique));
+        }
         if self.postgres() && !concurrent {
             findings.push(
                 self.finding(
@@ -596,7 +624,7 @@ impl Scope<'_> {
                 .build(),
             );
         }
-        if *unique {
+        if *unique && !no_duplicates {
             findings.push(
                 self.finding(
                     "create-unique-index",
@@ -628,11 +656,101 @@ impl Scope<'_> {
         findings
     }
 
+    fn invalid_index_kept(&self, name: &str, table: &str, unique: bool) -> Finding {
+        self.finding(
+            "invalid-index-kept",
+            Severity::Medium,
+            RiskCategory::Performance,
+            "sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY",
+        )
+        .affected_objects(vec![format!("index:{name}"), format!("table:{table}")])
+        .title(format!("IF NOT EXISTS can keep a broken index {name}"))
+        .description(
+            "If an earlier attempt failed, its unusable index is still there. The statement then \
+             does nothing and reports success.",
+        )
+        .technical_explanation(
+            "A concurrent build that fails leaves an INVALID index behind. IF NOT EXISTS only \
+             looks at the name, not at whether the index works.",
+        )
+        .operational_impact("The broken index is updated on every write but never read.")
+        .production_impact(if unique {
+            "Queries stay slow, and existing duplicates are not noticed."
+        } else {
+            "Queries stay as slow as without the index."
+        })
+        .estimated_lock("Does not block reads or writes")
+        .estimated_runtime("Proportional to table size")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative(format!(
+            "1. DROP INDEX CONCURRENTLY IF EXISTS {name}\n\
+             2. CREATE INDEX CONCURRENTLY {name} ON {table} (...)"
+        ))
+        .recommendation("Drop what a failed attempt left and leave out IF NOT EXISTS.")
+        .confidence(0.9)
+        .probability(0.2)
+        .build()
+    }
+
+    /// Foreign keys or triggers that the statement turns off.
+    pub fn checks_off(&self, what: &str, all: bool, object: Option<&str>) -> Finding {
+        let docs = if self.mysql() {
+            "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html\
+             #sysvar_foreign_key_checks"
+        } else {
+            "https://www.postgresql.org/docs/current/sql-altertable.html\
+             #SQL-ALTERTABLE-DESC-DISABLE-ENABLE-TRIGGER"
+        };
+        self.finding(
+            "integrity-checks-off",
+            if all && !self.mysql() {
+                Severity::High
+            } else {
+                Severity::Medium
+            },
+            RiskCategory::Integrity,
+            "",
+        )
+        .documentation_url(docs)
+        .affected_objects(object.map(|t| format!("table:{t}")).into_iter().collect())
+        .title(format!("{what} turns off integrity checks"))
+        .description(if all {
+            "Rows that violate a foreign key are accepted, and nothing checks them later."
+        } else {
+            "Changes made meanwhile skip what the trigger does, such as keeping a copy or a log."
+        })
+        .technical_explanation(if self.mysql() {
+            "Turning the checks on again does not look at rows written in between. DROP TABLE also \
+             succeeds while other tables still refer to the table."
+        } else if all {
+            "Foreign keys are enforced by internal triggers. Turning them on again does not look at \
+             rows written in between."
+        } else {
+            "The trigger is off for every session, not only for the migration."
+        })
+        .operational_impact("The database no longer protects the data.")
+        .production_impact("Wrong rows show up much later, when the cause is hard to find.")
+        .estimated_lock(if self.postgres() && object.is_some() {
+            "SHARE ROW EXCLUSIVE, brief: writes wait"
+        } else {
+            "None"
+        })
+        .estimated_runtime("Milliseconds")
+        .rollback_difficulty(RollbackDifficulty::Manual)
+        .safer_alternative(
+            "Load the rows in an order that satisfies the foreign keys, parents first.",
+        )
+        .recommendation("Leave the checks on, or look for orphaned rows afterwards.")
+        .confidence(0.9)
+        .probability(0.4)
+        .build()
+    }
+
     /// MySQL FULLTEXT and SPATIAL indexes, which are not built online.
     pub fn fulltext_index(&self, table: &str) -> Finding {
         self.finding(
             "create-index-not-concurrent",
-            Severity::Medium,
+            Severity::High,
             RiskCategory::Locking,
             "sql-createindex.html",
         )
@@ -749,10 +867,15 @@ impl Scope<'_> {
         )
         .affected_objects(vec![format!("table:{table}")])
         .title(format!("DROP CONSTRAINT {name} on {table}"))
-        .description("The database no longer rejects rows that violate the constraint.")
+        .description(if primary && self.postgres() {
+            "The database accepts duplicate rows, and if the table is published for logical \
+             replication, every UPDATE and DELETE on it fails."
+        } else {
+            "The database no longer rejects rows that violate the constraint."
+        })
         .technical_explanation(if primary {
             "Without a primary key rows can be duplicated, lookups lose their index and \
-                 logical replication cannot identify rows."
+             replication cannot identify rows."
         } else {
             "Invalid rows written meanwhile prevent the constraint from being added again."
         })
@@ -776,6 +899,52 @@ impl Scope<'_> {
         .safer_alternative("Add the replacement constraint before dropping this one.")
         .recommendation("Confirm that the application does not rely on the constraint.")
         .probability(0.6)
+        .build()
+    }
+
+    pub fn set_not_null(&self, table: &str, column: &str) -> Finding {
+        let validated = self.file.validated.contains(table);
+        self.finding(
+            "set-not-null",
+            if validated {
+                Severity::Low
+            } else {
+                Severity::High
+            },
+            RiskCategory::Locking,
+            "sql-altertable.html#SQL-ALTERTABLE-DESC-SET-DROP-NOT-NULL",
+        )
+        .affected_objects(vec![
+            format!("column:{table}.{column}"),
+            format!("table:{table}"),
+        ])
+        .title(format!("SET NOT NULL on {table}.{column}"))
+        .description(if validated {
+            "Fast if the constraint validated earlier in this file proves there are no NULLs."
+                .to_string()
+        } else {
+            format!("`{table}` is locked while every row is checked for NULL.")
+        })
+        .technical_explanation(
+            "PostgreSQL scans the table under an ACCESS EXCLUSIVE lock, unless a validated \
+                 CHECK (column IS NOT NULL) constraint makes the scan unnecessary.",
+        )
+        .operational_impact("All queries on the table wait for the scan.")
+        .production_impact("Fails if any row is NULL, and rejects inserts without a value.")
+        .estimated_lock(if validated {
+            self.brief_lock()
+        } else {
+            self.long_lock()
+        })
+        .estimated_runtime("Proportional to table size")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative(format!(
+            "1. ALTER TABLE {table} ADD CONSTRAINT c CHECK ({column} IS NOT NULL) NOT VALID\n\
+                 2. ALTER TABLE {table} VALIDATE CONSTRAINT c\n\
+                 3. ALTER TABLE {table} ALTER COLUMN {column} SET NOT NULL\n\
+                 4. ALTER TABLE {table} DROP CONSTRAINT c"
+        ))
+        .recommendation("Validate a CHECK constraint first (PostgreSQL 12 or newer).")
         .build()
     }
 
@@ -803,6 +972,36 @@ impl Scope<'_> {
         .rollback_difficulty(RollbackDifficulty::Manual)
         .safer_alternative(safer)
         .recommendation("Avoid the rewrite, or schedule it for a maintenance window.")
+        .build()
+    }
+
+    /// The table is built again, but stays usable meanwhile.
+    pub fn rebuild(&self, table: &str, action: &str) -> Finding {
+        self.finding(
+            "table-rewrite",
+            Severity::Medium,
+            RiskCategory::Performance,
+            "",
+        )
+        .affected_objects(vec![format!("table:{table}")])
+        .title(format!("{action} rebuilds {table}"))
+        .description(format!(
+            "Every row of `{table}` is written again. Reads and writes continue if it is an InnoDB \
+             table without a FULLTEXT index."
+        ))
+        .technical_explanation(
+            "InnoDB rebuilds the table in place. Tables of other engines, and those with a \
+             FULLTEXT index, are copied while writes are blocked.",
+        )
+        .operational_impact("Needs free disk space for a second copy and causes heavy I/O.")
+        .production_impact("Queries get slower, and replicas can fall behind.")
+        .estimated_lock(self.brief_lock())
+        .estimated_runtime("Proportional to table size")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative("Use gh-ost or pt-online-schema-change, which can be slowed down.")
+        .recommendation("Add LOCK=NONE where possible and run it in a quiet period.")
+        .confidence(0.8)
+        .probability(0.6)
         .build()
     }
 
@@ -851,6 +1050,32 @@ impl Scope<'_> {
         .build()
     }
 
+    /// MySQL moves the rows of a partition to others.
+    pub fn partition_rebuild(&self, table: &str, action: &str) -> Finding {
+        self.finding(
+            "partition-change",
+            Severity::High,
+            RiskCategory::Locking,
+            "",
+        )
+        .affected_objects(vec![format!("table:{table}")])
+        .title(format!("{action} PARTITION on {table}"))
+        .description(format!(
+            "Writes to `{table}` wait until the rows of the partitions are copied."
+        ))
+        .technical_explanation(
+            "The rows move to new partitions, which MySQL cannot do while others write.",
+        )
+        .operational_impact("Writes queue up for the whole copy.")
+        .production_impact("Write timeouts, longer for large partitions.")
+        .estimated_lock("Writes blocked while the partitions are copied")
+        .estimated_runtime("Proportional to the size of the partitions")
+        .rollback_difficulty(RollbackDifficulty::Manual)
+        .safer_alternative("Add new partitions while they are still empty.")
+        .recommendation("Split a partition before it holds rows, or in a quiet period.")
+        .build()
+    }
+
     pub fn partition_change(&self, table: &str, action: &str) -> Finding {
         self.finding(
             "partition-change",
@@ -862,12 +1087,17 @@ impl Scope<'_> {
         .title(format!("{action} PARTITION on {table}"))
         .description(if action == "ATTACH" {
             "The new partition is scanned under a lock unless a matching constraint exists."
+        } else if action == "EXCHANGE" {
+            "The rows of the partition and of the other table change places."
         } else {
             "Queries on the partitioned table wait while the partition is detached."
         })
         .technical_explanation(if action == "ATTACH" {
             "PostgreSQL checks that every row fits the partition bounds. A validated CHECK \
              constraint with the same bounds lets it skip the scan."
+        } else if action == "EXCHANGE" {
+            "Only the names change places, but every row of the other table is first checked \
+             against the bounds of the partition."
         } else {
             "Without CONCURRENTLY, DETACH PARTITION needs an ACCESS EXCLUSIVE lock."
         })
@@ -878,6 +1108,8 @@ impl Scope<'_> {
         .rollback_difficulty(RollbackDifficulty::Manual)
         .safer_alternative(if action == "ATTACH" {
             "Add and validate a CHECK constraint with the partition bounds first."
+        } else if action == "EXCHANGE" {
+            "Exchange with an empty table to take rows out of the partition."
         } else {
             "ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY"
         })
@@ -893,4 +1125,7 @@ pub(crate) struct NewIndex {
     pub table: String,
     pub unique: bool,
     pub concurrent: bool,
+    pub if_not_exists: bool,
+    /// A column of the index is still NULL in every row.
+    pub no_duplicates: bool,
 }

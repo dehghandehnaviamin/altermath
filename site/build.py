@@ -43,10 +43,15 @@ ACCESS = {
     "SHARE for the whole build: writes blocked": ("open", "blocked"),
     "Row locks on the whole table until commit": ("open", "blocked"),
     "Database write lock": ("open", "blocked"),
+    "Locks of earlier statements, held until COMMIT": ("blocked", "blocked"),
+    "Locks of all statements, held until COMMIT": ("blocked", "blocked"),
+    "SHARE ROW EXCLUSIVE, brief: writes wait": ("open", "brief"),
+    "Does not block reads or writes": ("open", "open"),
     "Held for the whole command": ("blocked", "blocked"),
     "Same as the index build": None,
     "Brief": None,
     "None beyond the DROP itself": None,
+    "None beyond the statement itself": None,
     "None, the statement fails": None,
     "Unknown": None,
 }
@@ -59,12 +64,15 @@ ROLLBACK = {
     "IMPOSSIBLE": "Only from a backup",
 }
 
+# The examples are about other things than the timeout, except on its own page.
+NO_TIMEOUT = "[rules]\nrequire_lock_timeout = false\n"
+
 KEYWORDS = set(
     """ADD AFTER ALTER AND AS ATTACH BEGIN BETWEEN BY CASCADE CHECK COLUMN COMMIT CONCURRENTLY CONSTRAINT
-    COUNT CREATE DEFAULT DELETE DETACH DISTINCT DO DROP END EXCHANGE EXISTS FOREIGN FROM FUNCTION GROUP HAVING
-    IF IN INDEX INSERT INTERVAL INTO IS KEY LANGUAGE LIKE LIMIT MATERIALIZED NOT NULL OFF ON OR ORDER PARTITION
+    COUNT CREATE DEFAULT DELETE DETACH DISABLE DISTINCT DO DROP ENABLE END EXCHANGE EXISTS FOREIGN FROM FUNCTION GROUP HAVING
+    IF IN INDEX INSERT INTERVAL INTO IS JOIN KEY LANGUAGE LEFT LIKE LIMIT MATERIALIZED NOT NULL OFF ON OR ORDER PARTITION
     PARTITIONING PRAGMA PRIMARY REFERENCES REFRESH REINDEX REMOVE RENAME REPLACE RESTRICT RETURNS SCHEMA SELECT
-    SET STABLE TABLE THEN TO TRUNCATE TYPE UNIQUE UPDATE USING VALID VALIDATE VALUE VALUES VIEW WHERE WITH""".split()
+    SET STABLE START TABLE THEN TO TRANSACTION TRIGGER TRUNCATE TYPE UNIQUE UPDATE USING VALID VALIDATE VALUE VALUES VIEW WHERE WITH""".split()
 )
 TOKENS = re.compile(r"(?P<comment>--[^\n]*)|(?P<string>'(?:[^']|'')*')|(?P<word>[A-Za-z_]\w*)|(?P<number>\b\d+\b)|(?P<other>.)", re.S)
 
@@ -120,14 +128,16 @@ class Tool:
             fail(f"{' '.join(map(str, args))}: {result.stderr.strip()}")
         return result.stdout
 
-    def findings(self, args, files):
+    def findings(self, args, files, config=NO_TIMEOUT):
         with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "altermath.toml").write_text(config, encoding="utf-8")
             for name, text in files.items():
                 Path(folder, name).write_text(text.strip("\n") + "\n", encoding="utf-8")
             return json.loads(self.run([*args, "--format", "json", *files], folder))["findings"]
 
-    def analyze(self, sql, dialect):
-        return self.findings(["--dialect", dialect, "analyze"], {"migration.sql": sql})
+    def analyze(self, sql, dialect, rule=None):
+        config = "" if rule == "missing-lock-timeout" else NO_TIMEOUT
+        return self.findings(["--dialect", dialect, "analyze"], {"migration.sql": sql}, config)
 
 
 def read_docs():
@@ -164,7 +174,7 @@ def check(tool, pages, docs):
         if page["group"] not in GROUPS:
             problems.append(f"{name}: unknown group {page['group']}")
 
-        found = [f for f in tool.analyze(page["risky"], page["dialect"]) if f["rule_id"] == name]
+        found = [f for f in tool.analyze(page["risky"], page["dialect"], name) if f["rule_id"] == name]
         if not found:
             problems.append(f"{name}: the risky example is not reported")
             continue
@@ -175,7 +185,7 @@ def check(tool, pages, docs):
         for number, step in enumerate(page["steps"], 1):
             if "sql" not in step:
                 continue
-            reported = tool.analyze(step["sql"], page["dialect"])
+            reported = tool.analyze(step["sql"], page["dialect"], name)
             step["others"] = sorted({f["rule_id"] for f in reported} - {name})
             actual = [f["severity"] for f in reported if f["rule_id"] == name]
             expected = [step["reported"]] if "reported" in step else []
@@ -222,6 +232,7 @@ def layout(path, title, description, body, up, data=None):
 <nav aria-label="Main">
 <a href="{up}#rules">Rules</a>
 <a href="{up}#install">Install</a>
+<a href="{up}guides/django/">Django</a>
 <a href="{REPO}">GitHub</a>
 </nav>
 </header>
@@ -398,6 +409,31 @@ def diff_page(tool, docs):
     )
 
 
+def django_page(tool, version):
+    """The guide in site/django.html, with the SQL that Django prints for its example."""
+    up = "../../"
+    sql = (SITE / "django.sql").read_text(encoding="utf-8")
+    findings = tool.analyze(sql, "postgresql")
+    if [f["rule_id"] for f in findings] != ["drop-default", "unparsed-statement"]:
+        fail(f"django.sql: reported as {[f['rule_id'] for f in findings]}")
+    values = {
+        "up": up,
+        "repo": REPO,
+        "version": version,
+        "sql": sql_block(sql, "Output of sqlmigrate"),
+        "findings": "".join(finding_block(f, f"shop_0002_order_channel.sql:{f['line']}") for f in findings),
+    }
+    body = (SITE / "django.html").read_text(encoding="utf-8")
+    body = re.sub(r"\{\{(\w+)\}\}", lambda match: values[match.group(1)], body)
+    return layout(
+        "guides/django/",
+        "Check Django migrations for locks and downtime",
+        "Turn new Django migrations into SQL with sqlmigrate and check them for data loss, long locks and downtime in GitHub Actions. With a complete workflow.",
+        body,
+        up,
+    )
+
+
 def home_page(pages, docs, results, version):
     groups = []
     for key, (title, text) in GROUPS.items():
@@ -444,7 +480,7 @@ def home_page(pages, docs, results, version):
 <h3>GitHub Actions</h3>
 <p>The job fails when a migration is riskier than you allow, and the findings appear on the lines of the pull request.</p>
 {shell_block(workflow, "Workflow steps")}
-<p>In a project with existing migrations, check only the new files. The <a href="{REPO}#github-actions">README</a> shows how, and lists all settings.</p>
+<p>In a project with existing migrations, check only the new files. The <a href="{REPO}#github-actions">README</a> shows how, and lists all settings. For Django, <a href="guides/django/">this guide</a> has a complete workflow.</p>
 </section>
 
 <section id="rules">
@@ -513,6 +549,7 @@ def main():
     results = check(tool, pages, docs)
 
     files = {"": home_page(pages, docs, results, version), "rules/schema-diff/": diff_page(tool, diff_docs)}
+    files["guides/django/"] = django_page(tool, version)
     for name, page in pages.items():
         files[f"rules/{name}/"] = rule_page(name, page, docs[name], results[name], pages, version)
 

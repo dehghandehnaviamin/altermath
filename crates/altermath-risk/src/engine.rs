@@ -3,9 +3,11 @@ use altermath_parser::words::{contains_phrase, scan_words, Literals};
 use altermath_parser::ParsedStatement;
 use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
 
+use crate::online;
 use crate::outline::Outline;
 use crate::rules::{self, object_name};
 use crate::scope::{FileState, Scope};
+use crate::session::{setting, transaction_change, Session};
 
 /// Applies every rule to a list of statements.
 pub struct RiskEngine {
@@ -37,6 +39,7 @@ impl RiskEngine {
             outline: Outline::of(statements),
             ..FileState::default()
         };
+        let mut session = Session::default();
         let mut findings = Vec::new();
         for (position, parsed) in statements.iter().enumerate() {
             state.position = position;
@@ -45,7 +48,9 @@ impl RiskEngine {
                 config: &self.config,
                 file: &state,
             };
-            for mut finding in rules::analyze(&scope, parsed) {
+            let mut found = online::apply(&scope, parsed, rules::analyze(&scope, parsed));
+            found.extend(session.check(&scope, parsed));
+            for mut finding in found {
                 finding.database = self.database;
                 finding.sql_statement = parsed.sql.clone();
                 finding.migration_step = parsed.index;
@@ -72,7 +77,15 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
         state.gone.extend(removed_tables(parsed));
         if !contains_phrase(&upper, &["IF", "NOT", "EXISTS"]) {
             state.added.extend(rules::added_columns(parsed));
+            state.blank.extend(rules::blank_columns(parsed));
         }
+    }
+    if let Some(open) = transaction_change(&upper) {
+        state.in_transaction = open;
+    }
+    rules::note_constraints(state, parsed);
+    if let Some(value) = setting(&parsed.sql, "foreign_key_checks") {
+        state.foreign_keys_off = ["0", "OFF", "FALSE"].contains(&value.as_str());
     }
     match upper.first().map(String::as_str) {
         Some("CREATE") => {
@@ -85,18 +98,23 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
                 state.created.extend(words.get(2).map(|w| w.text.clone()));
             }
         }
-        Some("BEGIN") => state.in_transaction = true,
-        Some("START") if contains_phrase(&upper, &["START", "TRANSACTION"]) => {
-            state.in_transaction = true;
+        Some("CALL") => {
+            state.called.extend(words.get(1).map(|w| w.text.clone()));
+            state.blank.clear();
         }
-        Some("CALL") => state.called.extend(words.get(1).map(|w| w.text.clone())),
-        Some("COMMIT" | "END") => state.in_transaction = false,
-        // ROLLBACK TO SAVEPOINT stays in the transaction.
-        Some("ROLLBACK") if !upper.iter().any(|w| w == "TO") => state.in_transaction = false,
-        Some("ALTER") => {
-            if let Some(at) = upper.iter().position(|w| w == "VALIDATE") {
-                state.validated.insert(words[at - 1].text.clone());
-            }
+        // The rows may no longer be NULL in new columns. Without words it is a
+        // step that runs Python code.
+        None
+        | Some(
+            "COPY" | "DO" | "EXECUTE" | "INSERT" | "LOAD" | "MERGE" | "REPLACE" | "UPDATE" | "WITH",
+        ) => state.blank.clear(),
+        Some("DROP") if upper.get(1).is_some_and(|w| w == "INDEX") => {
+            // CREATE INDEX names an index without its schema.
+            let names = words
+                .iter()
+                .skip(2)
+                .filter_map(|w| w.text.rsplit('.').next());
+            state.dropped_indexes.extend(names.map(str::to_string));
         }
         _ => {}
     }

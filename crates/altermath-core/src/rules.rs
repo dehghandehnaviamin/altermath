@@ -84,14 +84,42 @@ pub const RULES: &[RuleInfo] = &[
         "concurrently-in-transaction",
         "CONCURRENTLY is used inside a transaction",
     ),
-    rule("table-rewrite", "The whole table is rewritten under a lock"),
+    rule(
+        "invalid-index-kept",
+        "IF NOT EXISTS accepts the broken index of a failed build",
+    ),
+    rule("table-rewrite", "The whole table is written again"),
+    rule(
+        "backfill-under-lock",
+        "Rows are changed while the transaction still locks a table",
+    ),
+    rule(
+        "many-tables-locked",
+        "One transaction locks three or more tables",
+    ),
+    rule(
+        "missing-lock-timeout",
+        "A statement can wait for a lock without a limit",
+    ),
     rule(
         "blocking-maintenance",
         "A maintenance command blocks queries",
     ),
     rule(
         "partition-change",
-        "Attaching or detaching a partition locks",
+        "Attaching, detaching or reorganizing a partition locks",
+    ),
+    rule(
+        "integrity-checks-off",
+        "Foreign keys or triggers are turned off",
+    ),
+    rule(
+        "enum-value-in-transaction",
+        "A new enum value is used before it is committed",
+    ),
+    rule(
+        "implicit-commit",
+        "A schema change ends the open transaction on MySQL",
     ),
     rule(
         "unsupported-by-dialect",

@@ -8,6 +8,7 @@ use altermath_parser::ParsedStatement;
 use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
 
 use crate::rules::object_name;
+use crate::session::transaction_change;
 
 /// Objects that are found by name, without tables.
 const KINDS: &[&str] = &["EVENT", "FUNCTION", "INDEX", "PROCEDURE", "TRIGGER", "VIEW"];
@@ -18,6 +19,14 @@ struct Step {
     at: usize,
     from: String,
     to: String,
+}
+
+#[derive(Debug)]
+struct Change {
+    at: usize,
+    /// The table, if the statement names one.
+    table: Option<String>,
+    creates: bool,
 }
 
 #[derive(Debug, Default)]
@@ -34,6 +43,10 @@ pub(crate) struct Outline {
     triggers: Vec<(usize, String, String)>,
     /// Procedures with the statement that creates them.
     procedures: HashMap<String, String>,
+    /// Statements that change rows or the schema.
+    changes: Vec<Change>,
+    /// Statements that open or end a transaction.
+    boundaries: Vec<usize>,
 }
 
 impl Outline {
@@ -77,6 +90,18 @@ impl Outline {
         let is = |i: usize, text: &str| is_word(&words, i, text);
         let name = |i: usize| words.get(i).map(|w| w.text.clone());
 
+        let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
+        if transaction_change(&upper).is_some() {
+            self.boundaries.push(at);
+        }
+        if let Some(target) = changed_table(&upper) {
+            self.changes.push(Change {
+                at,
+                table: name(target),
+                creates: is(0, "CREATE"),
+            });
+        }
+
         // INSERT INTO b SELECT ... FROM a, CREATE TABLE b AS SELECT ... FROM a
         let target = if is(0, "INSERT") || is(0, "REPLACE") {
             words
@@ -115,7 +140,8 @@ impl Outline {
             kind = "MATERIALIZED VIEW".into();
         }
         let mut name_at = kind_at + 1;
-        if is(name_at, "CONCURRENTLY") {
+        let concurrently = is(name_at, "CONCURRENTLY");
+        if concurrently {
             name_at += 1;
         }
         if is(name_at, "IF") {
@@ -133,8 +159,20 @@ impl Outline {
                 self.triggers.extend(table.map(|t| (at, object, t)));
             }
             _ => {
+                // The index of s.a is s.i, although it is created as i.
+                let on = (name_at + 1..words.len()).find(|&i| is(i, "ON"));
+                let table = on.and_then(|on| name(on + 1)).unwrap_or_default();
+                if let (true, Some((schema, _))) = (concurrently, table.rsplit_once('.')) {
+                    let key = (format!("{kind} CONCURRENTLY"), format!("{schema}.{object}"));
+                    self.objects.entry(key).or_default().push(at);
+                }
                 if kind == "PROCEDURE" {
                     self.procedures.insert(object.clone(), parsed.sql.clone());
+                }
+                if concurrently {
+                    let kind = format!("{kind} CONCURRENTLY");
+                    let key = (kind, object.clone());
+                    self.objects.entry(key).or_default().push(at);
                 }
                 self.objects.entry((kind, object)).or_default().push(at);
             }
@@ -204,6 +242,31 @@ impl Outline {
                 .any(|c| c.at < now && c.to == table && self.copied(table, &c.from, c.at, now))
     }
 
+    /// Whether rows are copied to `table` before `now`.
+    pub fn is_filled(&self, table: &str, now: usize) -> bool {
+        self.copies.iter().any(|c| c.at < now && c.to == table)
+    }
+
+    /// Whether a table that the file does not create is changed after `now`.
+    pub fn changes_after(&self, now: usize) -> bool {
+        self.changes.iter().any(|change| {
+            let table = change.table.as_ref();
+            change.at > now
+                && !change.creates
+                && !table.is_some_and(|table| self.creates(table, 0, change.at))
+        })
+    }
+
+    /// Whether the transaction opened at `start` holds another change besides
+    /// the one at `now`.
+    pub fn shares_transaction(&self, start: usize, now: usize) -> bool {
+        let end = self.boundaries.iter().find(|&&at| at > now);
+        let end = end.copied().unwrap_or(usize::MAX);
+        self.changes
+            .iter()
+            .any(|c| c.at != now && (start..end).contains(&c.at))
+    }
+
     /// Whether renaming `old` at `now` only moves it away for a rebuild, which
     /// is reported when the renamed table is dropped.
     pub fn moved_for_rebuild(&self, old: &str, new: &str, now: usize) -> bool {
@@ -223,6 +286,25 @@ impl Outline {
             .iter()
             .any(|c| c.from == from && c.to == to && (after..before).contains(&c.at))
     }
+}
+
+/// Where the name of the changed table is, if the statement changes anything.
+fn changed_table(upper: &[String]) -> Option<usize> {
+    let is = |i: usize, word: &str| upper.get(i).is_some_and(|w| w == word);
+    let after = |word: &str| {
+        let at = upper.iter().position(|w| w == word);
+        at.map_or(usize::MAX, |at| at + 1)
+    };
+    Some(match upper.first()?.as_str() {
+        "INSERT" | "REPLACE" => after("INTO"),
+        "UPDATE" => 1,
+        "DELETE" => after("FROM"),
+        "ALTER" | "DROP" if is(1, "TABLE") && is(2, "IF") => 4,
+        "ALTER" | "DROP" if is(1, "TABLE") => 2,
+        "ALTER" | "CREATE" | "DROP" if is(1, "TEMPORARY") => return None,
+        "ALTER" | "CREATE" | "DROP" | "LOAD" | "RENAME" | "TRUNCATE" => usize::MAX,
+        _ => return None,
+    })
 }
 
 fn is_word(words: &[Word], at: usize, text: &str) -> bool {

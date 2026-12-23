@@ -50,9 +50,9 @@ Views and materialized views. A view that is created again later in the file is 
 
 An index is removed.
 
-**Severity:** Medium
+**Severity:** Medium, Low with `CONCURRENTLY`
 
-On PostgreSQL, `DROP INDEX CONCURRENTLY` avoids blocking the table. On SQLite, an index that is created again later in the file is not reported.
+On PostgreSQL, `DROP INDEX CONCURRENTLY` avoids blocking the table. With `IF EXISTS`, it is not reported when `CREATE INDEX CONCURRENTLY` builds the index again later in the file, which is how a failed build is repeated. On SQLite, an index that is created again later in the file is not reported.
 
 ### drop-constraint
 
@@ -60,7 +60,7 @@ A constraint that protects data is removed.
 
 **Severity:** Medium, High for a primary key
 
-Includes MySQL's `DROP FOREIGN KEY` and `DROP CHECK`. A primary key that the same statement replaces is not reported.
+Includes MySQL's `DROP FOREIGN KEY` and `DROP CHECK`. A primary key that the same statement replaces is not reported, nor is a constraint that the same file added.
 
 ### drop-object
 
@@ -152,9 +152,9 @@ A value is added to an enum type.
 
 A required column is added without a default.
 
-**Severity:** High, Low on MySQL and MariaDB
+**Severity:** High, Medium on MySQL and MariaDB
 
-MySQL and MariaDB fill existing rows with an implicit default; the other databases reject the statement when the table has rows.
+PostgreSQL and SQLite reject the statement when the table has rows. MySQL and MariaDB fill existing rows with an implicit default, but then reject every `INSERT` that does not name the column.
 
 ### drop-default
 
@@ -168,25 +168,25 @@ Reported when the file adds a `NOT NULL` column with a default and then drops th
 
 An existing column becomes required.
 
-**Severity:** High, Low after `VALIDATE CONSTRAINT` on the same table
+**Severity:** High, Low after `VALIDATE CONSTRAINT` for a constraint from an earlier file
 
-Add a `CHECK (column IS NOT NULL) NOT VALID` constraint and validate it first.
+Add a `CHECK (column IS NOT NULL) NOT VALID` constraint and validate it first. When the file does both, `SET NOT NULL` is not reported. PostgreSQL 18 can also add `NOT NULL` itself as `NOT VALID`.
 
 ### add-foreign-key
 
 A foreign key is validated while writes are blocked.
 
-**Severity:** Medium
+**Severity:** High
 
-Not reported with `NOT VALID`, nor on PostgreSQL for a new column without a default: it is `NULL` in every row, so nothing is checked.
+Not reported with `NOT VALID`, nor on PostgreSQL for a new column without a default: it is `NULL` in every row, so nothing is checked. On MySQL and MariaDB, not reported while `FOREIGN_KEY_CHECKS` is off, see `integrity-checks-off`. MySQL ignores `REFERENCES` in the definition of a column, MariaDB does not.
 
 ### add-check-constraint
 
 A check constraint is validated while the table is locked.
 
-**Severity:** High. Medium for a new column, whose rows all hold the same value, and on MySQL and MariaDB
+**Severity:** High. Medium on PostgreSQL for a new column, whose rows all hold the same value
 
-Not reported with `NOT VALID`.
+Not reported with `NOT VALID`. MySQL and MariaDB copy the table for a new check. MariaDB does not if it comes with a new column.
 
 ### add-unique-constraint
 
@@ -200,9 +200,9 @@ Not reported with `USING INDEX`. A new unique column with a constant default fai
 
 An index build blocks writes.
 
-**Severity:** Medium, or High when `require_concurrent_index = true`
+**Severity:** High, or Medium when `require_concurrent_index = false`
 
-On MySQL and MariaDB only `FULLTEXT` and `SPATIAL` indexes are reported, as Medium.
+On MySQL and MariaDB only `FULLTEXT` and `SPATIAL` indexes are reported.
 
 ### create-unique-index
 
@@ -210,7 +210,7 @@ A unique index fails on duplicate rows.
 
 **Severity:** Low
 
-Check for duplicates before the migration.
+Check for duplicates before the migration. Not reported when the index has a column that the file adds and leaves empty.
 
 ### concurrently-in-transaction
 
@@ -220,29 +220,89 @@ CONCURRENTLY is used inside a transaction.
 
 PostgreSQL rejects the statement. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool.
 
+### invalid-index-kept
+
+IF NOT EXISTS accepts the broken index of a failed build.
+
+**Severity:** Medium
+
+`CREATE INDEX CONCURRENTLY IF NOT EXISTS` on PostgreSQL. A build that fails leaves an invalid index with the same name, and the next attempt does nothing. Not reported when the file drops the index first.
+
 ### table-rewrite
 
-The whole table is rewritten under a lock.
+The whole table is written again.
 
-**Severity:** High
+**Severity:** High, Medium when MySQL or MariaDB rebuild the table while it stays in use
 
-Adding a column with a volatile default, `SERIAL`, `IDENTITY` or a stored generated value; `SET TABLESPACE`, `SET LOGGED`, `VACUUM FULL`, `CLUSTER`; MySQL's `ENGINE`, `CONVERT TO`, `FORCE` and `ROW_FORMAT`.
+Adding a column with a volatile default, `SERIAL`, `IDENTITY` or a stored generated value; `SET TABLESPACE`, `SET LOGGED`, `VACUUM FULL`, `CLUSTER`; MySQL's `CONVERT TO`, `PARTITION BY`, `REMOVE PARTITIONING`, `ALGORITHM=COPY` and a change of the `ENGINE`. `ENGINE=InnoDB`, `FORCE`, `ROW_FORMAT` and `OPTIMIZE TABLE` are Medium.
+
+On MySQL and MariaDB, rules about locks do not report a statement with `LOCK=NONE` or `ALGORITHM=INSTANT`: it fails at once instead of blocking the table.
+
+### backfill-under-lock
+
+Rows are changed while the transaction still locks a table.
+
+**Severity:** High, Medium when the statement has a condition
+
+An `UPDATE`, `DELETE` or `INSERT ... SELECT` after a schema change in the same transaction, on PostgreSQL. Locks are held until `COMMIT`. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool. Statements with a `LIMIT` or for a single `id` are not reported.
+
+### many-tables-locked
+
+One transaction locks three or more tables.
+
+**Severity:** Medium
+
+Reported on PostgreSQL, once per transaction. The table that a new foreign key refers to counts too. New tables do not.
+
+### missing-lock-timeout
+
+A statement can wait for a lock without a limit.
+
+**Severity:** Low
+
+Turned off with `require_lock_timeout = false`, for example when the connection of your migration tool sets a timeout. Reported once per file, for the first statement that needs a strong lock on an existing table.
+
+On PostgreSQL, `lock_timeout` or `statement_timeout` must be set before it. On MySQL and MariaDB, `lock_wait_timeout`, whose default is a year or a day. MariaDB's `WAIT` and `NOWAIT` count as well.
 
 ### blocking-maintenance
 
 A maintenance command blocks queries.
 
-**Severity:** High for `REINDEX`, otherwise Medium
+**Severity:** High for `REINDEX` and MySQL's `LOCK=SHARED` or `LOCK=EXCLUSIVE`, otherwise Medium
 
 `REINDEX` and `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY`, and `LOCK TABLE`.
 
 ### partition-change
 
-Attaching or detaching a partition locks.
+Attaching, detaching or reorganizing a partition locks.
+
+**Severity:** Medium, High when MySQL or MariaDB move rows between partitions
+
+`ATTACH PARTITION`, unless the file creates the partition and leaves it empty, and `DETACH PARTITION` without `CONCURRENTLY`. On MySQL and MariaDB `EXCHANGE`, and as High `REORGANIZE`, `REBUILD` and `COALESCE PARTITION`.
+
+### integrity-checks-off
+
+Foreign keys or triggers are turned off.
+
+**Severity:** High for `DISABLE TRIGGER ALL` and `session_replication_role`, otherwise Medium
+
+Rows written meanwhile are not checked later, when the checks are on again. MySQL's `FOREIGN_KEY_CHECKS = 0` is reported when a later statement changes rows or an existing table.
+
+### enum-value-in-transaction
+
+A new enum value is used before it is committed.
+
+**Severity:** High
+
+PostgreSQL rejects the statement that uses the value. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool.
+
+### implicit-commit
+
+A schema change ends the open transaction on MySQL.
 
 **Severity:** Medium
 
-`ATTACH PARTITION`, and `DETACH PARTITION` without `CONCURRENTLY`.
+Reported on MySQL and MariaDB, once per transaction, when the transaction holds another change. A failure then leaves the migration half done, and `ROLLBACK` does not help.
 
 ### unsupported-by-dialect
 
@@ -259,6 +319,8 @@ The statement could not be analyzed and needs a manual review.
 **Severity:** Medium, High if the text contains a command that removes data
 
 Statements that are neither parsed nor recognised, such as `DO` blocks. They are never skipped in silence.
+
+The comment that Django's `sqlmigrate` prints for `RunPython`, `THIS OPERATION CANNOT BE WRITTEN AS SQL`, is reported here too: the file does not show what the step does.
 
 The body of a procedure is not analyzed, so the first `CALL` of a procedure is reported, unless the file creates it and it changes nothing.
 

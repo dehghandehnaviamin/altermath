@@ -5,7 +5,7 @@
 It reads migration files and reports data loss, long locks, statements that break the running application, and changes that are hard to undo. It explains each problem, suggests a safer way, works offline and never connects to a database.
 
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite
-- **Rules:** [about 30](https://altermath.bitcave.cloud/#rules), each with an example and a safer way
+- **Rules:** [about 40](https://altermath.bitcave.cloud/#rules), each with an example and a safer way
 - **CI:** exit codes, a GitHub Action, SARIF, and annotations on the lines with findings
 - **Reports:** terminal, interactive TUI, HTML, Markdown, JSON, CSV and SARIF
 - **More:** rollback SQL, zero-downtime analysis and schema comparison
@@ -46,11 +46,11 @@ altermath  postgresql
 ────────────────────────────────────────────────────────────
 
 Deployment: DO NOT DEPLOY
-Safety score 45 with 1 critical and 0 high finding(s). Redesign the migration before it reaches production.
+Safety score 30 with 1 critical and 1 high finding(s). Redesign the migration before it reaches production.
 
-Safety Score: 45 / 100  (100 = safest, confidence: 96%)
+Safety Score: 30 / 100  (100 = safest, confidence: 87%)
 
-Findings (2)
+Findings (3)
 
   ▲ CRITICAL DROP COLUMN users.email
     fixtures/unsafe/001_drop_column.sql:2 · drop-column
@@ -58,7 +58,13 @@ Findings (2)
     → Drop the column only after no deployed version uses it.
     SQL: ALTER TABLE users DROP COLUMN email
 
-  ▲ MEDIUM CREATE INDEX without CONCURRENTLY on users
+  ▲ LOW No lock_timeout is set
+    fixtures/unsafe/001_drop_column.sql:2 · missing-lock-timeout
+    If a long query is using the table, the statement waits for it, and every later query waits behind the statement.
+    → Set a timeout of a few seconds at the top of the file. If your migration tool sets one, use require_lock_timeout = false.
+    SQL: ALTER TABLE users DROP COLUMN email
+
+  ▲ HIGH CREATE INDEX without CONCURRENTLY on users
     fixtures/unsafe/001_drop_column.sql:5 · create-index-not-concurrent
     Writes to `users` are blocked until the index is built.
     → Use CREATE INDEX CONCURRENTLY for tables with traffic.
@@ -101,6 +107,10 @@ In a project with existing migrations, pass only the new files, since old ones c
     paths: ${{ steps.new.outputs.files }}
 ```
 
+### Django
+
+Django writes migrations in Python. [The guide](https://altermath.bitcave.cloud/guides/django/) has a workflow that turns the new ones into SQL with `sqlmigrate` and checks them.
+
 ### pre-commit
 
 The hook uses the `altermath` on your `PATH`:
@@ -138,8 +148,9 @@ dialect = "postgresql"
 [rules]
 disallow_drop_table = true
 disallow_truncate = true
-require_concurrent_index = false
+require_concurrent_index = true
 require_if_exists = true
+require_lock_timeout = true
 ignore_rules = ["create-unique-index"]
 
 [rules.severity_overrides]
@@ -165,6 +176,9 @@ Command-line options take precedence over the file. An invalid file is an error,
 - Only the files are read. Table sizes, column types and existing objects are not known, so a rule may report a change that is harmless in your case.
 - A transaction that your migration tool opens around the file is not seen.
 - Statements that cannot be understood, such as `DO` blocks, are reported as `unparsed-statement` for a manual review.
+- The version of the database is not known. MariaDB 11.2 and newer copy tables without blocking writes, but Altermath reports the lock of earlier versions.
+
+[bench/README.md](bench/README.md) shows what this means in practice: 77 labelled MySQL and MariaDB migrations, checked on real servers, with everything Altermath misses or reports without need.
 
 ## Architecture
 
@@ -184,6 +198,7 @@ altermath/
 │   ├── altermath-html/         # HTML reports
 │   ├── altermath-theme/        # Color themes
 │   └── altermath-terminal/     # TUI (ratatui)
+├── bench/                 # Labelled MySQL and MariaDB migrations
 ├── fixtures/              # Test migrations
 └── docs/                  # Documentation
 ```

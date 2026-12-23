@@ -578,6 +578,83 @@ WHERE id IN (
 );
 """
 
+[backfill-under-lock]
+group = "lock"
+title = "ALTER TABLE and UPDATE in one transaction"
+description = "PostgreSQL holds the lock of ALTER TABLE until COMMIT, so an UPDATE in the same transaction blocks the table. How to split the two, with SQL."
+lead = "`ADD COLUMN` needs the table for itself, but only for a moment. In a transaction, that moment lasts until `COMMIT`, and a slow `UPDATE` in between keeps everybody out."
+dialect = "postgresql"
+risky = """
+BEGIN;
+ALTER TABLE users ADD COLUMN country TEXT;
+UPDATE users SET country = 'unknown';
+COMMIT;
+"""
+related = ["update-without-where", "many-tables-locked", "missing-lock-timeout"]
+
+[[backfill-under-lock.steps]]
+text = "Change the table in a migration of its own, so the lock ends at once."
+sql = "ALTER TABLE users ADD COLUMN country TEXT;"
+
+[[backfill-under-lock.steps]]
+text = "Fill the rows in the next migration, in batches. Commit after each one and repeat until no row is updated."
+sql = """
+UPDATE users SET country = 'unknown'
+WHERE id IN (
+    SELECT id FROM users
+    WHERE country IS NULL
+    LIMIT 5000
+);
+"""
+
+[many-tables-locked]
+group = "lock"
+title = "Changing many tables in one transaction"
+description = "A PostgreSQL transaction that alters several tables keeps every one of them locked and can end in a deadlock. How to split it, with SQL examples."
+lead = "Each `ALTER TABLE` locks its table until `COMMIT`. If the third one has to wait for a long query, the first two stay locked meanwhile."
+dialect = "postgresql"
+risky = """
+BEGIN;
+ALTER TABLE customers ADD COLUMN tenant_id BIGINT;
+ALTER TABLE orders ADD COLUMN tenant_id BIGINT;
+ALTER TABLE invoices ADD COLUMN tenant_id BIGINT;
+COMMIT;
+"""
+related = ["backfill-under-lock", "missing-lock-timeout"]
+
+[[many-tables-locked.steps]]
+text = "Give each table its own transaction. `IF NOT EXISTS` lets you run the file again if it stops halfway."
+sql = """
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+"""
+
+[[many-tables-locked.steps]]
+text = "If your migration tool opens a transaction for each file, use one file for each table."
+
+[missing-lock-timeout]
+group = "lock"
+title = "Set lock_timeout before ALTER TABLE"
+description = "Without lock_timeout, an ALTER TABLE that waits for a long query blocks every query after it. How to set it in PostgreSQL and MySQL migrations."
+lead = "Even an instant `ALTER TABLE` has to wait until running queries on the table are done. While it waits, all new queries wait behind it."
+dialect = "postgresql"
+risky = "ALTER TABLE users ADD COLUMN nickname TEXT;"
+related = ["backfill-under-lock", "many-tables-locked"]
+
+[[missing-lock-timeout.steps]]
+text = "Give up after a few seconds. The migration then fails without harm, and you run it again."
+sql = """
+SET lock_timeout = '5s';
+ALTER TABLE users ADD COLUMN nickname TEXT;
+"""
+
+[[missing-lock-timeout.steps]]
+text = "On MySQL and MariaDB the setting is called `lock_wait_timeout` and counts seconds: `SET SESSION lock_wait_timeout = 5`. `innodb_lock_wait_timeout` is about rows and does not help here."
+
+[[missing-lock-timeout.steps]]
+text = "If the connection of your migration tool sets a timeout, for example with `options` in Django's `DATABASES`, turn the rule off with `require_lock_timeout = false` in `altermath.toml`."
+
 [blocking-maintenance]
 group = "lock"
 title = "REINDEX and REFRESH VIEW without blocking queries"
@@ -638,7 +715,7 @@ WHERE indexrelname = 'idx_orders_status';
 [[drop-index.steps]]
 text = "Drop it without blocking the table, outside a transaction. The finding stays, because only you can know which queries need the index. On MySQL 8, make the index `INVISIBLE` first: that can be undone at once."
 sql = "DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;"
-reported = "MEDIUM"
+reported = "LOW"
 
 # --- Fails or needs a look -------------------------------------------------------
 
@@ -684,6 +761,111 @@ HAVING count(*) > 1;
 text = "Build the index. The finding stays, because the file cannot show that the duplicates are gone. If the build fails, drop the invalid index it leaves behind."
 sql = "CREATE UNIQUE INDEX CONCURRENTLY idx_users_email ON users (email);"
 reported = "LOW"
+
+[invalid-index-kept]
+group = "fail"
+title = "CREATE INDEX CONCURRENTLY IF NOT EXISTS: the trap"
+description = "After a failed build, IF NOT EXISTS finds the invalid index and does nothing. How to repeat CREATE INDEX CONCURRENTLY safely, with SQL examples."
+lead = "A concurrent build that fails leaves an invalid index behind. When you run the migration again, `IF NOT EXISTS` sees the name, skips the build and reports success."
+dialect = "postgresql"
+risky = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_customer ON orders (customer_id);"
+related = ["create-index-not-concurrent", "create-unique-index", "drop-index"]
+
+[[invalid-index-kept.steps]]
+text = "Drop what an earlier attempt left, then build the index. This can run as often as you like."
+sql = """
+DROP INDEX CONCURRENTLY IF EXISTS idx_orders_customer;
+CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id);
+"""
+
+[[invalid-index-kept.steps]]
+text = "To see whether a database has invalid indexes already:"
+sql = "SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;"
+
+[integrity-checks-off]
+group = "data"
+title = "DISABLE TRIGGER ALL and FOREIGN_KEY_CHECKS = 0"
+description = "Turning off foreign keys to load data lets in rows that nothing checks later. How to load in the right order and find orphans, with SQL examples."
+lead = "Foreign keys are turned off to load rows faster or in any order. When they are on again, the database does not look at what came in, so orphaned rows stay unnoticed."
+dialect = "postgresql"
+risky = """
+ALTER TABLE orders DISABLE TRIGGER ALL;
+INSERT INTO orders SELECT * FROM imported_orders;
+ALTER TABLE orders ENABLE TRIGGER ALL;
+"""
+related = ["add-foreign-key", "drop-constraint"]
+
+[[integrity-checks-off.steps]]
+text = "Leave the checks on and load the parents first."
+sql = """
+INSERT INTO customers SELECT * FROM imported_customers;
+INSERT INTO orders SELECT * FROM imported_orders;
+"""
+
+[[integrity-checks-off.steps]]
+text = "If checks were off at some point, look for rows without a parent. This works on MySQL too, after `SET FOREIGN_KEY_CHECKS = 0`."
+sql = """
+SELECT orders.id
+FROM orders
+LEFT JOIN customers ON customers.id = orders.customer_id
+WHERE orders.customer_id IS NOT NULL AND customers.id IS NULL;
+"""
+
+[enum-value-in-transaction]
+group = "fail"
+title = "Unsafe use of new value of enum type"
+description = "PostgreSQL rejects a new enum value in the transaction that adds it: unsafe use of new value. How to split the migration, with SQL examples."
+lead = "PostgreSQL adds the value, then stops with the error `unsafe use of new value` at the statement that uses it. The value counts only after `COMMIT`."
+dialect = "postgresql"
+risky = """
+BEGIN;
+ALTER TYPE order_status ADD VALUE 'refunded';
+UPDATE orders SET status = 'refunded' WHERE refunded_at IS NOT NULL;
+COMMIT;
+"""
+related = ["enum-value-added", "alter-type", "concurrently-in-transaction"]
+
+[[enum-value-in-transaction.steps]]
+text = "Add the value in a migration of its own."
+sql = "ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'refunded';"
+
+[[enum-value-in-transaction.steps]]
+text = "Use it in the next one."
+sql = """
+UPDATE orders SET status = 'refunded'
+WHERE id IN (
+    SELECT id FROM orders
+    WHERE refunded_at IS NOT NULL AND status <> 'refunded'
+    LIMIT 5000
+);
+"""
+
+[implicit-commit]
+group = "fail"
+title = "MySQL: ALTER TABLE commits your transaction"
+description = "MySQL and MariaDB commit the open transaction before every ALTER, CREATE or DROP. Why ROLLBACK does not undo a migration, and what to do instead."
+lead = "MySQL and MariaDB cannot undo a schema change. `ALTER TABLE` first commits everything before it, so the `BEGIN` at the top of the file protects nothing."
+dialect = "mysql"
+risky = """
+START TRANSACTION;
+INSERT INTO plans (code) VALUES ('basic');
+ALTER TABLE accounts ADD COLUMN plan_code VARCHAR(20);
+COMMIT;
+"""
+related = ["drop-without-if-exists", "missing-lock-timeout"]
+
+[[implicit-commit.steps]]
+text = "Put each schema change in a file of its own. If it fails, nothing else is half done."
+sql = "ALTER TABLE accounts ADD COLUMN plan_code VARCHAR(20);"
+
+[[implicit-commit.steps]]
+text = "Keep changes of rows together in a transaction, without schema changes."
+sql = """
+START TRANSACTION;
+INSERT INTO plans (code) VALUES ('basic');
+UPDATE settings SET value = 'basic' WHERE id = 7;
+COMMIT;
+"""
 
 [enum-value-added]
 group = "fail"

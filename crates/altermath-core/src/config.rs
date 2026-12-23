@@ -54,10 +54,12 @@ pub struct RulesConfig {
     pub disallow_drop_table: bool,
     #[serde(default = "default_true")]
     pub disallow_truncate: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub require_concurrent_index: bool,
     #[serde(default = "default_true")]
     pub require_if_exists: bool,
+    #[serde(default = "default_true")]
+    pub require_lock_timeout: bool,
     #[serde(default)]
     pub max_lock_seconds: Option<u64>,
     #[serde(default)]
@@ -75,8 +77,9 @@ impl Default for RulesConfig {
         Self {
             disallow_drop_table: true,
             disallow_truncate: true,
-            require_concurrent_index: false,
+            require_concurrent_index: true,
             require_if_exists: true,
+            require_lock_timeout: true,
             max_lock_seconds: None,
             ignore_rules: Vec::new(),
             severity_overrides: std::collections::HashMap::new(),

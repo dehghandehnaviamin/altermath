@@ -25,6 +25,38 @@ pub struct ParsedStatement {
     pub line: Option<usize>,
 }
 
+/// Whether `sql` is the comment that Django's `sqlmigrate` prints in place of an
+/// operation without SQL, such as `RunPython`.
+pub fn is_missing_sql(sql: &str) -> bool {
+    sql.starts_with("--") && !sql.contains('\n') && sql.contains("CANNOT BE WRITTEN AS SQL")
+}
+
+/// Adds the steps that `content` only mentions in a comment.
+fn add_missing_sql(content: &str, statements: &mut Vec<RawStatement>) {
+    for (index, line) in content.lines().enumerate() {
+        let (sql, line) = (line.trim(), index + 1);
+        if !is_missing_sql(sql) {
+            continue;
+        }
+        let at = statements.partition_point(|s| s.line < line);
+        // Not a comment, but a line inside a string or a routine.
+        let inside = at > 0 && {
+            let before = &statements[at - 1];
+            before.line + before.sql.matches('\n').count() >= line
+        };
+        if !inside {
+            statements.insert(
+                at,
+                RawStatement {
+                    sql: sql.to_string(),
+                    line,
+                    conditional: false,
+                },
+            );
+        }
+    }
+}
+
 /// Splits and parses `content`. Statements the parser rejects are kept with
 /// their text, so the caller can still judge them.
 pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatement> {
@@ -32,6 +64,7 @@ pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatem
     if is_mysql(kind) {
         raw = prepared::expand(raw);
     }
+    add_missing_sql(content, &mut raw);
     let mut statements: Vec<ParsedStatement> = raw
         .into_iter()
         .flat_map(|raw| parse_raw(raw, kind))
@@ -187,6 +220,10 @@ fn simplify_mysql(sql: &str) -> Option<String> {
                     remove(i, i + 2);
                 }
             }
+            // ADD COLUMN x INT INVISIBLE
+            if i > 4 && (is(i, "INVISIBLE") || is(i, "VISIBLE")) {
+                remove(i, i);
+            }
             // VARCHAR(20) BINARY, which chooses a collation
             if is(i, "BINARY") && sql[..words[i].start].trim_end().ends_with(')') {
                 remove(i, i);
@@ -245,6 +282,7 @@ fn strip_online_ddl_clause(sql: &str) -> Option<&str> {
 }
 
 /// Splits `ALTER TABLE t a, b` into `ALTER TABLE t a` and `ALTER TABLE t b`.
+/// MySQL's `ALGORITHM` and `LOCK` clauses belong to every action.
 fn split_alter_table(sql: &str) -> Option<Vec<String>> {
     let words = scan_words(sql, Literals::Skip);
     let is = |i: usize, text: &str| {
@@ -264,17 +302,30 @@ fn split_alter_table(sql: &str) -> Option<Vec<String>> {
     }
     let header_end = words.get(name)?.end;
 
-    let actions = split_top_level(&sql[header_end..]);
-    if actions.len() < 2 {
+    let parts = split_top_level(&sql[header_end..]);
+    if parts.len() < 2 {
         return None;
     }
     let header = &sql[..header_end];
+    let (clauses, actions): (Vec<&str>, Vec<&str>) = parts
+        .into_iter()
+        .partition(|part| is_online_ddl_clause(part));
+    let clauses: String = clauses.iter().map(|clause| format!(", {clause}")).collect();
     Some(
         actions
             .into_iter()
-            .map(|action| format!("{header} {action}"))
+            .map(|action| format!("{header} {action}{clauses}"))
             .collect(),
     )
+}
+
+/// `ALGORITHM=INPLACE` or `LOCK NONE`, the `=` is optional.
+fn is_online_ddl_clause(action: &str) -> bool {
+    let words = scan_words(action, Literals::Skip);
+    words.len() == 2
+        && ["ALGORITHM", "LOCK"]
+            .iter()
+            .any(|k| words[0].text.eq_ignore_ascii_case(k))
 }
 
 /// Splits at commas that are outside parentheses and quotes.
@@ -366,6 +417,47 @@ mod tests {
         assert!(extract_statements(sql, DatabaseKind::MariaDB)[0]
             .statement
             .is_none());
+    }
+
+    #[test]
+    fn online_ddl_clauses_belong_to_every_action() {
+        let parts = |sql: &str| -> Vec<String> {
+            extract_statements(sql, DatabaseKind::MySQL)
+                .into_iter()
+                .map(|s| s.sql)
+                .collect()
+        };
+        assert_eq!(
+            parts("ALTER TABLE a ALGORITHM=INPLACE, LOCK=NONE, DROP PARTITION p"),
+            ["ALTER TABLE a DROP PARTITION p, ALGORITHM=INPLACE, LOCK=NONE"]
+        );
+        assert_eq!(
+            parts("ALTER TABLE a FORCE, ADD x INT, ALGORITHM=COPY"),
+            [
+                "ALTER TABLE a FORCE, ALGORITHM=COPY",
+                "ALTER TABLE a ADD x INT, ALGORITHM=COPY"
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_the_steps_django_cannot_write_as_sql() {
+        let sql = "BEGIN;\n--\n-- Raw Python operation\n--\n\
+                   -- THIS OPERATION CANNOT BE WRITTEN AS SQL\nCOMMIT;\n\
+                   SELECT '\n-- THIS OPERATION CANNOT BE WRITTEN AS SQL\n';";
+        let found: Vec<_> = extract_statements(sql, DatabaseKind::PostgreSQL)
+            .into_iter()
+            .map(|s| (is_missing_sql(&s.sql), s.line))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (false, Some(1)),
+                (true, Some(5)),
+                (false, Some(6)),
+                (false, Some(7))
+            ]
+        );
     }
 
     #[test]

@@ -4,8 +4,9 @@ dialect = "postgresql"
 [rules]
 disallow_drop_table = true
 disallow_truncate = true
-require_concurrent_index = false
+require_concurrent_index = true
 require_if_exists = true
+require_lock_timeout = true
 
 [output]
 format = "terminal"

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use altermath_core::text::one_line;
 use altermath_core::{DatabaseKind, RollbackAnalysis, RollbackDifficulty};
 use altermath_parser::words::{contains_phrase, scan_words, Literals};
-use altermath_parser::ParsedStatement;
+use altermath_parser::{is_missing_sql, ParsedStatement};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, ObjectName, ObjectType, Statement, TableConstraint,
 };
@@ -191,6 +191,10 @@ impl Plan {
     }
 
     fn add_unknown(&mut self, parsed: &ParsedStatement) {
+        if is_missing_sql(&parsed.sql) {
+            let warning = "Undo the step that has no SQL with your migration tool".to_string();
+            return self.warn(RollbackDifficulty::Manual, warning);
+        }
         let words = scan_words(&parsed.sql, Literals::Skip);
         let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
         let is = |at: usize, options: &[&str]| {
@@ -419,6 +423,7 @@ mod tests {
             ("ALTER TYPE t ADD VALUE 'x'", Manual),
             ("CREATE TABLE IF NOT EXISTS a (id INT)", Manual),
             ("DROP INDEX i", Manual),
+            ("-- THIS OPERATION CANNOT BE WRITTEN AS SQL", Manual),
             ("ALTER TABLE a ALTER COLUMN x TYPE TEXT", Partial),
             ("ALTER TABLE a DROP COLUMN x", Impossible),
             ("DROP TABLE a; CREATE TABLE b (id INT)", Impossible),

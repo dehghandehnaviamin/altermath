@@ -1,6 +1,6 @@
 //! Rules that work on the syntax tree of a statement.
 
-use altermath_core::{Finding, RiskCategory, RollbackDifficulty, Severity};
+use altermath_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
 use altermath_parser::ParsedStatement;
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, AssignmentTarget, BinaryOperator, ColumnDef,
@@ -9,7 +9,7 @@ use sqlparser::ast::{
 };
 
 use crate::fallback;
-use crate::scope::{NewIndex, Scope};
+use crate::scope::{FileState, NewIndex, Scope};
 
 /// Functions that return a different value for every row, so a column default
 /// that uses them has to be written to each row.
@@ -89,6 +89,15 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
             table: object_name(&index.table_name),
             unique: index.unique,
             concurrent: index.concurrently,
+            if_not_exists: index.if_not_exists,
+            no_duplicates: index.nulls_distinct != Some(false)
+                && index.columns.iter().any(|column| {
+                    let Expr::Identifier(column) = &column.expr else {
+                        return false;
+                    };
+                    let key = (object_name(&index.table_name), column.value.clone());
+                    scope.file.blank.contains(&key)
+                }),
         }),
         Statement::CreateTable(table) if table.or_replace => {
             scope.drop_table(&object_name(&table.name))
@@ -142,6 +151,100 @@ pub(crate) fn columns_with_default(parsed: &ParsedStatement) -> Vec<(String, Str
         })
         .map(|column| (object_name(name), column.name.value.clone()))
         .collect()
+}
+
+/// Columns the statement adds that are NULL in every row.
+pub(crate) fn blank_columns(parsed: &ParsedStatement) -> Vec<(String, String)> {
+    let Some(Statement::AlterTable {
+        name, operations, ..
+    }) = &parsed.statement
+    else {
+        return Vec::new();
+    };
+    operations
+        .iter()
+        .filter_map(|operation| match operation {
+            AlterTableOperation::AddColumn { column_def, .. } => Some(column_def),
+            _ => None,
+        })
+        .filter(|column| {
+            let traits = ColumnTraits::of(column);
+            !traits.required
+                && traits.default.is_none()
+                && !traits.numbered
+                && !traits.generated
+                && !traits.stored
+        })
+        .map(|column| (object_name(name), column.name.value.clone()))
+        .collect()
+}
+
+/// Remembers constraints the statement adds, checks or drops.
+pub(crate) fn note_constraints(state: &mut FileState, parsed: &ParsedStatement) {
+    let mut added = Vec::new();
+    if let Some(Statement::AlterTable {
+        name, operations, ..
+    }) = &parsed.statement
+    {
+        let table = object_name(name);
+        for operation in operations {
+            match operation {
+                AlterTableOperation::AddConstraint(constraint) => {
+                    let (name, column) = match constraint {
+                        TableConstraint::Check { name, expr } => (name, required_by(expr)),
+                        TableConstraint::Unique { name, .. }
+                        | TableConstraint::PrimaryKey { name, .. }
+                        | TableConstraint::ForeignKey { name, .. } => (name, None),
+                        _ => continue,
+                    };
+                    let name = name.as_ref().map(|name| name.value.clone());
+                    added.push((table.clone(), name, column));
+                }
+                AlterTableOperation::DropConstraint { name, .. } => {
+                    let key = (table.clone(), name.value.clone());
+                    if let Some(Some(column)) = state.constraints.remove(&key) {
+                        state.proven.remove(&(table.clone(), column));
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else if let Some((table, name, column)) = fallback::not_null_constraint(parsed) {
+        added.push((table, name, Some(column)));
+    }
+    for (table, name, column) in added {
+        if !parsed.not_valid {
+            let proven = column.clone().map(|column| (table.clone(), column));
+            state.proven.extend(proven);
+        }
+        if let Some(name) = name {
+            state.constraints.insert((table, name), column);
+        }
+    }
+
+    if let Some((table, name)) = fallback::validated_constraint(parsed) {
+        match state.constraints.get(&(table.clone(), name)) {
+            Some(Some(column)) => {
+                state.proven.insert((table, column.clone()));
+            }
+            Some(None) => {}
+            None => {
+                state.validated.insert(table);
+            }
+        }
+    }
+}
+
+/// The column in `CHECK (column IS NOT NULL)`.
+fn required_by(check: &Expr) -> Option<String> {
+    match check {
+        Expr::Nested(inner) => required_by(inner),
+        Expr::IsNotNull(inner) => match &**inner {
+            Expr::Identifier(column) => Some(column.value.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Columns the statement adds, by table and column, with their data types.
@@ -201,7 +304,7 @@ fn drop_objects(
         .flat_map(|name| match object_type {
             ObjectType::Table => scope.drop_table(name),
             ObjectType::Schema | ObjectType::Database => vec![scope.drop_schema(&kind, name)],
-            ObjectType::Index => scope.drop_index(name, concurrent),
+            ObjectType::Index => scope.drop_index(name, concurrent, if_exists),
             ObjectType::View => vec![scope.drop_view(&kind, name, cascade)],
             _ => vec![scope.drop_object(&kind, name, cascade)],
         })
@@ -231,7 +334,7 @@ fn unconditional_target(
     (!limited && !scope.file.is_new(&table)).then_some(table)
 }
 
-fn always_true(expr: &Expr) -> bool {
+pub(crate) fn always_true(expr: &Expr) -> bool {
     match expr {
         Expr::Value(Value::Boolean(value)) => *value,
         Expr::Value(Value::Number(number, _)) => number != "0",
@@ -296,6 +399,15 @@ impl Alter<'_> {
                 Vec::new()
             }
             Op::DropPrimaryKey if self.adds_primary => Vec::new(),
+            // It protected nothing before this migration.
+            Op::DropConstraint { name, .. }
+                if scope
+                    .file
+                    .constraints
+                    .contains_key(&(self.table.clone(), name.value.clone())) =>
+            {
+                Vec::new()
+            }
             Op::AddConstraint(constraint) => self.add_constraint(constraint),
             Op::DropConstraint { name, .. } if !scope.sqlite() => {
                 vec![scope.drop_constraint(&self.table, &name.value, false)]
@@ -305,6 +417,11 @@ impl Alter<'_> {
             }
             Op::DropConstraint { .. } | Op::DropPrimaryKey => {
                 vec![self.unsupported("DROP CONSTRAINT")]
+            }
+            Op::DisableTrigger { name } if !scope.file.is_new(&self.table) => {
+                let all = name.value.eq_ignore_ascii_case("ALL");
+                let what = format!("DISABLE TRIGGER {name}");
+                vec![scope.checks_off(&what, all, Some(&self.table))]
             }
             Op::DropPartitions { .. } => vec![scope.drop_partition(&self.table)],
             Op::AttachPartition { .. } => vec![scope.partition_change(&self.table, "ATTACH")],
@@ -356,13 +473,23 @@ impl Alter<'_> {
                 }
                 findings.push(finding);
             }
-            if traits.check {
-                // Existing rows all get the same value, so only the scan is left.
-                findings.push(self.check_constraint(Severity::Medium));
+            // Existing rows all get the same value. PostgreSQL still reads them,
+            // MySQL copies the table, and MariaDB does neither.
+            if traits.check && scope.database != DatabaseKind::MariaDB {
+                findings.push(self.check_constraint(if scope.mysql() {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                }));
             }
             // MySQL parses inline REFERENCES but ignores it. PostgreSQL does not
             // check existing rows when the new column is NULL in all of them.
-            if traits.foreign_key && scope.postgres() && filled {
+            let checked = match scope.database {
+                DatabaseKind::MySQL => false,
+                DatabaseKind::MariaDB => !scope.file.foreign_keys_off,
+                _ => filled,
+            };
+            if traits.foreign_key && checked {
                 findings.push(self.foreign_key());
             }
         }
@@ -380,7 +507,7 @@ impl Alter<'_> {
             .finding(
                 "add-not-null-column",
                 if implicit_default {
-                    Severity::Low
+                    Severity::Medium
                 } else {
                     Severity::High
                 },
@@ -391,8 +518,8 @@ impl Alter<'_> {
             .title(format!("ADD COLUMN {column} NOT NULL without DEFAULT"))
             .description(if implicit_default {
                 format!(
-                    "Existing rows of `{table}` get the implicit default of the type, such as 0 \
-                     or an empty string."
+                    "INSERT statements that do not know the column fail, and existing rows of \
+                     `{table}` get 0 or an empty string."
                 )
             } else {
                 format!("The migration fails if `{table}` contains any row.")
@@ -402,7 +529,7 @@ impl Alter<'_> {
                  versions that do not know the column also fail to insert rows.",
             )
             .operational_impact(if implicit_default {
-                "None beyond the ALTER itself."
+                "The migration itself succeeds, so the problem shows up later."
             } else {
                 "The migration aborts on tables with data."
             })
@@ -444,15 +571,15 @@ impl Alter<'_> {
             })
             .operational_impact("Waits for, and then blocks, other queries on the table.")
             .production_impact("Application code that still uses the column fails immediately.")
-            .estimated_lock(if scope.postgres() {
-                scope.brief_lock()
-            } else {
+            .estimated_lock(if scope.sqlite() {
                 scope.long_lock()
+            } else {
+                scope.brief_lock()
             })
             .estimated_runtime(if scope.postgres() {
                 "Milliseconds"
             } else {
-                "Up to proportional to table size"
+                "Milliseconds on recent versions, otherwise proportional to table size"
             })
             .rollback_difficulty(RollbackDifficulty::Impossible)
             .safer_alternative(
@@ -510,7 +637,14 @@ impl Alter<'_> {
             return vec![self.unsupported(&format!("ALTER COLUMN {column} {operation}"))];
         }
         match operation {
-            Op::SetNotNull => vec![self.set_not_null(column)],
+            Op::SetNotNull => {
+                let key = (self.table.clone(), column.to_string());
+                if scope.file.proven.contains(&key) {
+                    Vec::new()
+                } else {
+                    vec![scope.set_not_null(&self.table, column)]
+                }
+            }
             Op::SetDataType { data_type, .. } => {
                 self.redefine_column("ALTER COLUMN TYPE", column, data_type)
             }
@@ -560,52 +694,6 @@ impl Alter<'_> {
             .recommendation("Keep the default until every running version sets the column.")
             .confidence(0.9)
             .probability(0.6)
-            .build()
-    }
-
-    fn set_not_null(&self, column: &str) -> Finding {
-        let scope = self.scope;
-        let table = &self.table;
-        let validated = scope.file.validated.contains(table);
-        scope
-            .finding(
-                "set-not-null",
-                if validated {
-                    Severity::Low
-                } else {
-                    Severity::High
-                },
-                RiskCategory::Locking,
-                "sql-altertable.html#SQL-ALTERTABLE-DESC-SET-DROP-NOT-NULL",
-            )
-            .affected_objects(self.column_objects(column))
-            .title(format!("SET NOT NULL on {table}.{column}"))
-            .description(if validated {
-                "Fast if the constraint validated earlier in this file proves there are no NULLs."
-                    .to_string()
-            } else {
-                format!("`{table}` is locked while every row is checked for NULL.")
-            })
-            .technical_explanation(
-                "PostgreSQL scans the table under an ACCESS EXCLUSIVE lock, unless a validated \
-                 CHECK (column IS NOT NULL) constraint makes the scan unnecessary.",
-            )
-            .operational_impact("All queries on the table wait for the scan.")
-            .production_impact("Fails if any row is NULL, and rejects inserts without a value.")
-            .estimated_lock(if validated {
-                scope.brief_lock()
-            } else {
-                scope.long_lock()
-            })
-            .estimated_runtime("Proportional to table size")
-            .rollback_difficulty(RollbackDifficulty::Automatic)
-            .safer_alternative(format!(
-                "1. ALTER TABLE {table} ADD CONSTRAINT c CHECK ({column} IS NOT NULL) NOT VALID\n\
-                 2. ALTER TABLE {table} VALIDATE CONSTRAINT c\n\
-                 3. ALTER TABLE {table} ALTER COLUMN {column} SET NOT NULL\n\
-                 4. ALTER TABLE {table} DROP CONSTRAINT c"
-            ))
-            .recommendation("Validate a CHECK constraint first (PostgreSQL 12 or newer).")
             .build()
     }
 
@@ -709,12 +797,10 @@ impl Alter<'_> {
             {
                 Vec::new()
             }
+            // MySQL then adds the key without a look at the rows.
+            TableConstraint::ForeignKey { .. } if scope.file.foreign_keys_off => Vec::new(),
             TableConstraint::ForeignKey { .. } => vec![self.foreign_key()],
-            TableConstraint::Check { .. } => vec![self.check_constraint(if scope.postgres() {
-                Severity::High
-            } else {
-                Severity::Medium
-            })],
+            TableConstraint::Check { .. } => vec![self.check_constraint(Severity::High)],
             TableConstraint::FulltextOrSpatial { .. } => {
                 vec![scope.fulltext_index(&self.table)]
             }
@@ -728,7 +814,7 @@ impl Alter<'_> {
         scope
             .finding(
                 "add-foreign-key",
-                Severity::Medium,
+                Severity::High,
                 RiskCategory::Locking,
                 "sql-altertable.html",
             )
