@@ -151,6 +151,27 @@ pub fn contains_phrase(words: &[String], phrase: &[&str]) -> bool {
     words.windows(phrase.len()).any(|w| w == phrase)
 }
 
+/// The name in `CREATE TABLE name`, and whether the statement has
+/// `IF NOT EXISTS`. For statements that the full parser does not understand.
+pub fn created_table(sql: &str) -> Option<(Word, bool)> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, text: &str| {
+        let word = words.get(i);
+        word.is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+    };
+    if !is(0, "CREATE") {
+        return None;
+    }
+    // CREATE UNLOGGED TABLE, CREATE GLOBAL TEMPORARY TABLE
+    let table = (1..4).find(|&i| is(i, "TABLE"))?;
+    if is(table - 1, "FOREIGN") {
+        return None;
+    }
+    let guarded = is(table + 1, "IF") && is(table + 2, "NOT") && is(table + 3, "EXISTS");
+    let name = if guarded { table + 4 } else { table + 1 };
+    Some((words.get(name)?.clone(), guarded))
+}
+
 /// Where the text quoted with `$tag$` that starts at `start` ends.
 pub(crate) fn dollar_quote_end(sql: &str, start: usize) -> Option<usize> {
     let rest = &sql[start + 1..];
@@ -234,6 +255,27 @@ mod tests {
                 ("DELETE", 0)
             ]
         );
+    }
+
+    #[test]
+    fn finds_the_name_of_a_new_table() {
+        for (sql, expected) in [
+            ("CREATE TABLE s.\"B\" PARTITION OF a", Some(("s.B", false))),
+            (
+                "CREATE UNLOGGED TABLE IF NOT EXISTS b ()",
+                Some(("b", true)),
+            ),
+            ("CREATE GLOBAL TEMPORARY TABLE b ()", Some(("b", false))),
+            ("CREATE INDEX i ON b (x)", None),
+            ("CREATE TABLE", None),
+            ("ALTER TABLE b", None),
+        ] {
+            let found = created_table(sql);
+            let found = found
+                .as_ref()
+                .map(|(w, guarded)| (w.text.as_str(), *guarded));
+            assert_eq!(found, expected, "{sql}");
+        }
     }
 
     #[test]

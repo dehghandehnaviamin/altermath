@@ -1,5 +1,5 @@
 use altermath_core::{DatabaseKind, Finding, RiskCategory, RulesConfig};
-use altermath_parser::words::{contains_phrase, scan_words, Literals};
+use altermath_parser::words::{contains_phrase, created_table, scan_words, Literals};
 use altermath_parser::ParsedStatement;
 use altermath_schema::{table_key, Schema};
 use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
@@ -140,17 +140,29 @@ fn update_state(state: &mut FileState, known: &Schema, parsed: &ParsedStatement)
 
     let words = scan_words(&parsed.sql, Literals::Skip);
     let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
-    if let Some(Statement::CreateTable(table)) = &parsed.statement {
-        if !known.tables.contains_key(&table_key(&table.name)) {
-            let name = object_name(&table.name);
-            state
-                .probably_created
-                .insert(without_public(&name).to_string());
+    let unparsed = match &parsed.statement {
+        None => created_table(&parsed.sql),
+        Some(_) => None,
+    };
+    let probably = match &parsed.statement {
+        Some(Statement::CreateTable(table)) => {
+            let exists = known.tables.contains_key(&table_key(&table.name));
+            (!exists).then(|| object_name(&table.name))
         }
-    }
+        _ => unparsed.as_ref().map(|(name, _)| name.text.clone()),
+    };
+    state
+        .probably_created
+        .extend(probably.map(|name| without_public(&name).to_lowercase()));
     // What only happens under a condition is not certain to have happened.
     if !parsed.conditional {
-        if let Some(table) = created_table(state, parsed) {
+        let certain = match unparsed {
+            Some((name, guarded)) => {
+                (!guarded || state.gone.contains(&name.text)).then_some(name.text)
+            }
+            None => certain_table(state, parsed),
+        };
+        if let Some(table) = certain {
             state.created.insert(without_public(&table).to_string());
         }
         state.gone.extend(removed_tables(parsed));
@@ -233,7 +245,7 @@ fn note_time_zone(state: &mut FileState, sql: &str, upper: &[String]) {
 }
 
 /// The table a statement is certain to create.
-fn created_table(state: &FileState, parsed: &ParsedStatement) -> Option<String> {
+fn certain_table(state: &FileState, parsed: &ParsedStatement) -> Option<String> {
     let Some(Statement::CreateTable(table)) = &parsed.statement else {
         return None;
     };

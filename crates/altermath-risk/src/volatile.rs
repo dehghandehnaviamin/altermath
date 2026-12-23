@@ -184,7 +184,8 @@ fn is_volatile_function(created: &str, functions: &IndexMap<String, String>, lev
     let in_sql = words.windows(2).any(|w| {
         w[0].text.eq_ignore_ascii_case("LANGUAGE") && w[1].text.eq_ignore_ascii_case("sql")
     });
-    if !in_sql {
+    // Both keep PostgreSQL from putting the body in place of the call.
+    if !in_sql || has("DEFINER") || has("SET") {
         return true;
     }
     // AS $$ ... $$, AS '...', RETURN ... or BEGIN ATOMIC ...
@@ -200,10 +201,15 @@ fn is_volatile_function(created: &str, functions: &IndexMap<String, String>, lev
     };
     let body = body.replace('$', " ");
     let words = scan_words(&body, Literals::Skip);
-    let simple = !words.iter().any(|w| {
-        ["FROM", "INSERT", "UPDATE", "DELETE"]
-            .iter()
-            .any(|word| w.text.eq_ignore_ascii_case(word))
+    let is = |i: usize, text: &str| words[i].text.eq_ignore_ascii_case(text);
+    let mut selects = 0;
+    let simple = !(0..words.len()).any(|i| {
+        selects += usize::from(is(i, "SELECT"));
+        // The FROM of extract(epoch FROM x) and x IS DISTINCT FROM y reads no
+        // table, and a query in parentheses has a SELECT of its own.
+        let reads = is(i, "FROM") && words[i].depth == 0 && !(i > 0 && is(i - 1, "DISTINCT"));
+        let changes = ["INSERT", "UPDATE", "DELETE"].iter().any(|w| is(i, w));
+        reads || changes || selects > 1 || (is(i, "SELECT") && words[i].depth > 0)
     });
     !simple || calls_volatile(&body, Some(functions), level + 1)
 }
@@ -239,6 +245,24 @@ mod tests {
                 "same",
                 "CREATE FUNCTION same() RETURNS int LANGUAGE plpgsql STABLE AS $$ BEGIN END $$",
             ),
+            (
+                "epoch",
+                "CREATE FUNCTION epoch() RETURNS bigint LANGUAGE sql AS $$ SELECT \
+                 CAST(extract(EPOCH FROM now() AT TIME ZONE 'utc') * 1000 AS bigint); $$",
+            ),
+            (
+                "clock",
+                "CREATE FUNCTION clock() RETURNS numeric LANGUAGE sql AS $$ SELECT \
+                 extract(EPOCH FROM clock_timestamp()) $$",
+            ),
+            (
+                "inner",
+                "CREATE FUNCTION inner() RETURNS int LANGUAGE sql AS $$ SELECT (SELECT 1) $$",
+            ),
+            (
+                "owner",
+                "CREATE FUNCTION owner() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
+            ),
         ]
         .map(|(name, sql)| (name.to_string(), sql.to_string()))
         .into_iter()
@@ -257,6 +281,10 @@ mod tests {
             ("seen()", true),
             ("made()", true),
             ("same()", false),
+            ("epoch()", false),
+            ("clock()", true),
+            ("inner()", true),
+            ("owner()", true),
             ("create_id()", true),
         ] {
             assert_eq!(

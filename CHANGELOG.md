@@ -4,6 +4,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- [bench/comparison.md](bench/comparison.md), a personal comparison with Squawk, pgfence and MigrationPilot.
+
+### Changed
+
+- `alter-column-type` reports changes that leave the rows as they are but build an index again under the lock: `TIMESTAMP` to `TIMESTAMPTZ` in UTC, another collation, and indexes with an expression or a `WHERE` clause.
+
+### Fixed
+
+- `ADD COLUMN ... DEFAULT NULL REFERENCES` is reported, since PostgreSQL validates that foreign key.
+- Tables created with `PARTITION OF`, `LIKE`, `INHERITS` or other syntax that is not parsed count as new, and so do those whose name is later written in another case.
+- `ALTER COLUMN ... TYPE ... COLLATE` and `NOT NULL COLLATE` no longer end up as `unparsed-statement`.
+- Functions in SQL with `extract(... FROM ...)` are no longer taken for queries, and those with `SECURITY DEFINER` or `SET` count as volatile.
+- Indexes that were renamed, dropped with `CONCURRENTLY`, or whose column was renamed are followed.
+
 ## [1.0.0-beta.7]
 
 ### Added

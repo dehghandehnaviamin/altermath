@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use altermath_parser::words::{scan_words, Literals, Word};
+use altermath_parser::words::{created_table, scan_words, Literals, Word};
 use altermath_parser::ParsedStatement;
 use sqlparser::ast::{AlterTableOperation, ObjectType, Statement, TableConstraint};
 
@@ -109,6 +109,11 @@ impl Outline {
                         _ => {}
                     }
                 }
+            }
+            None => {
+                let created = created_table(&parsed.sql);
+                self.tables_created
+                    .extend(created.map(|(name, _)| (at, name.text)));
             }
             _ => {}
         }

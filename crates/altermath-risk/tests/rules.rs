@@ -147,6 +147,10 @@ const POSTGRES: &[(&str, &[&str])] = &[
         "ALTER TABLE a ADD COLUMN x INT DEFAULT 1 REFERENCES b (id)",
         &["add-foreign-key HIGH"],
     ),
+    (
+        "ALTER TABLE a ADD COLUMN x INT DEFAULT NULL REFERENCES b (id)",
+        &["add-foreign-key HIGH"],
+    ),
     // All rows are NULL, which PostgreSQL knows without a look at them.
     ("ALTER TABLE a ADD COLUMN x INT REFERENCES b (id)", &[]),
     (
@@ -1384,6 +1388,61 @@ fn time_zones_decide_what_a_change_costs() {
     ] {
         assert_eq!(after(PostgreSQL, create, &sql), expected, "{sql}");
     }
+}
+
+#[test]
+fn indexes_are_built_again_if_the_values_compare_in_another_way() {
+    let create = "CREATE TABLE a (t TIMESTAMP, free TIMESTAMP, u TIMESTAMP UNIQUE, x VARCHAR(20), \
+                  y TEXT NOT NULL COLLATE pg_catalog.\"C\", part VARCHAR(20), code VARCHAR(20), \
+                  gone TIMESTAMP, old TIMESTAMP); \
+                  CREATE INDEX i1 ON a (id, t DESC); CREATE INDEX i2 ON public.a (x); \
+                  CREATE INDEX i3 ON a (y); CREATE INDEX i4 ON a (id) WHERE part IS NOT NULL; \
+                  CREATE INDEX i5 ON a (lower(code)); CREATE INDEX i6 ON a (gone); \
+                  CREATE INDEX i7 ON a (old); \
+                  DROP INDEX CONCURRENTLY public.i6; ALTER TABLE a RENAME old TO new;";
+    let (nothing, built) = (&[][..], &["alter-column-type HIGH"][..]);
+    for (change, expected) in [
+        ("t TYPE TIMESTAMPTZ", built),
+        ("u TYPE TIMESTAMPTZ", built),
+        ("new TYPE TIMESTAMPTZ", built),
+        ("free TYPE TIMESTAMPTZ", nothing),
+        ("gone TYPE TIMESTAMPTZ", nothing),
+        ("x TYPE TEXT", nothing),
+        ("x TYPE TEXT COLLATE \"C\"", built),
+        ("x SET DATA TYPE TEXT COLLATE pg_catalog.\"C\"", built),
+        ("x TYPE TEXT COLLATE \"default\"", nothing),
+        ("y TYPE VARCHAR COLLATE \"C\"", nothing),
+        ("y TYPE VARCHAR", built),
+        // A filter or an expression is enough.
+        ("part TYPE VARCHAR(50)", built),
+        ("code TYPE VARCHAR(50)", built),
+        ("code TYPE VARCHAR(20)", built),
+    ] {
+        let sql = format!("SET timezone = 'UTC'; ALTER TABLE a ALTER COLUMN {change}");
+        assert_eq!(after(PostgreSQL, create, &sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn new_tables_are_known_even_if_they_are_not_parsed() {
+    for create in [
+        "CREATE TABLE b () INHERITS (z)",
+        "CREATE TABLE IF NOT EXISTS b (x INT) INHERITS (z)",
+        "CREATE TABLE b PARTITION OF z FOR VALUES IN (1)",
+        "CREATE TABLE public.b (LIKE z INCLUDING ALL)",
+        "CREATE TABLE b (x TEXT COLLATE pg_catalog.\"C\", EXCLUDE USING gist (x WITH =))",
+        "CREATE TABLE B (x INT)",
+    ] {
+        let sql = format!("{create}; CREATE INDEX i ON b (x); ALTER TABLE b ADD UNIQUE (x);");
+        assert_eq!(found(PostgreSQL, &sql), [""; 0], "{sql}");
+    }
+    // The rows of a partition may come from a table in use.
+    let sql = "CREATE TABLE b PARTITION OF z DEFAULT; CREATE INDEX i ON z (x);";
+    assert_eq!(found(PostgreSQL, sql), ["create-index-not-concurrent HIGH"]);
+    // What is known of the other table stays known.
+    let create = "CREATE TABLE z (x VARCHAR(20)); CREATE TABLE b PARTITION OF z DEFAULT;";
+    let sql = "ALTER TABLE z ALTER x TYPE TEXT";
+    assert_eq!(after(PostgreSQL, create, sql), [""; 0]);
 }
 
 #[test]
