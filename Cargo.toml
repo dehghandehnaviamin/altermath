@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/altermath"]
 
 [workspace.package]
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 edition = "2021"
 license = "MIT"
 authors = ["Altermath contributors"]
@@ -39,17 +39,17 @@ crossterm = "0.28"
 indexmap = { version = "2", features = ["serde"] }
 
 # Internal crates. Their APIs may change in any release, hence the exact version.
-altermath-core = { version = "=1.0.0-beta.4", path = "crates/altermath-core" }
-altermath-parser = { version = "=1.0.0-beta.4", path = "crates/altermath-parser" }
-altermath-schema = { version = "=1.0.0-beta.4", path = "crates/altermath-schema" }
-altermath-risk = { version = "=1.0.0-beta.4", path = "crates/altermath-risk" }
-altermath-analysis = { version = "=1.0.0-beta.4", path = "crates/altermath-analysis" }
-altermath-advisor = { version = "=1.0.0-beta.4", path = "crates/altermath-advisor" }
-altermath-engine = { version = "=1.0.0-beta.4", path = "crates/altermath-engine" }
-altermath-report = { version = "=1.0.0-beta.4", path = "crates/altermath-report" }
-altermath-html = { version = "=1.0.0-beta.4", path = "crates/altermath-html" }
-altermath-theme = { version = "=1.0.0-beta.4", path = "crates/altermath-theme" }
-altermath-terminal = { version = "=1.0.0-beta.4", path = "crates/altermath-terminal" }
+altermath-core = { version = "=1.0.0-beta.5", path = "crates/altermath-core" }
+altermath-parser = { version = "=1.0.0-beta.5", path = "crates/altermath-parser" }
+altermath-schema = { version = "=1.0.0-beta.5", path = "crates/altermath-schema" }
+altermath-risk = { version = "=1.0.0-beta.5", path = "crates/altermath-risk" }
+altermath-analysis = { version = "=1.0.0-beta.5", path = "crates/altermath-analysis" }
+altermath-advisor = { version = "=1.0.0-beta.5", path = "crates/altermath-advisor" }
+altermath-engine = { version = "=1.0.0-beta.5", path = "crates/altermath-engine" }
+altermath-report = { version = "=1.0.0-beta.5", path = "crates/altermath-report" }
+altermath-html = { version = "=1.0.0-beta.5", path = "crates/altermath-html" }
+altermath-theme = { version = "=1.0.0-beta.5", path = "crates/altermath-theme" }
+altermath-terminal = { version = "=1.0.0-beta.5", path = "crates/altermath-terminal" }
 
 [profile.release]
 lto = true
