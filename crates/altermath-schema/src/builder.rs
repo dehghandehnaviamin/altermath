@@ -1,8 +1,8 @@
-use altermath_parser::words::{scan_words, upper_words, Literals};
+use altermath_parser::words::{created_table, mentions, scan_words, upper_words, Literals, Word};
 use altermath_parser::ParsedStatement;
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, Ident,
-    ObjectName, ObjectType, Statement, TableConstraint,
+    AlterColumnOperation, AlterIndexOperation, AlterTableOperation, ColumnDef, ColumnOption,
+    DataType, Expr, Ident, ObjectName, ObjectType, Statement, TableConstraint,
 };
 
 use crate::model::{Column, Constraint, ConstraintKind, IndexDef, Schema, Table, ViewDef};
@@ -27,10 +27,23 @@ impl Schema {
         match &parsed.statement {
             Some(statement) if !parsed.conditional => {
                 apply_statement(self, statement, !parsed.not_valid);
+                self.note_collations(statement, &parsed.sql);
             }
             Some(statement) => self.forget(statement),
             None => {
-                if let Some((name, index)) = unparsed_index(&parsed.sql) {
+                if let Some((name, guarded)) = created_table(&parsed.sql) {
+                    let name = word_key(&parsed.sql, &name);
+                    if parsed.conditional {
+                        self.tables.shift_remove(&name);
+                    } else if !guarded || !self.tables.contains_key(&name) {
+                        // It exists, but nothing is known about its columns.
+                        self.tables.insert(name, Table::default());
+                    }
+                } else if let Some(names) = dropped_indexes(&parsed.sql) {
+                    for name in names {
+                        self.drop_index(&name);
+                    }
+                } else if let Some((name, index)) = unparsed_index(&parsed.sql) {
                     self.indexes.insert(name, index);
                 } else if let Some((table, constraint)) = validated_constraint(&parsed.sql) {
                     if let Some(table) = self.tables.get_mut(&table) {
@@ -43,6 +56,47 @@ impl Schema {
                 }
             }
         }
+    }
+
+    /// Remembers the collations of `ALTER COLUMN ... TYPE`, which are not part of
+    /// the syntax tree.
+    fn note_collations(&mut self, statement: &Statement, sql: &str) {
+        let Statement::AlterTable {
+            name, operations, ..
+        } = statement
+        else {
+            return;
+        };
+        if !mentions(sql, "COLLATE") {
+            return;
+        }
+        let Some(table) = self.tables.get_mut(&table_key(name)) else {
+            return;
+        };
+        for operation in operations {
+            if let AlterTableOperation::AlterColumn {
+                column_name,
+                op: AlterColumnOperation::SetDataType { .. },
+            } = operation
+            {
+                if let Some(column) = table.columns.get_mut(&column_key(column_name)) {
+                    column.collation = new_collation(sql, column_name);
+                }
+            }
+        }
+    }
+
+    /// Forgets an index. That of `s.a` is `s.i`, although it is created as `i`.
+    fn drop_index(&mut self, name: &str) {
+        let short = name.rsplit_once('.');
+        self.indexes.retain(|known, index| {
+            let same = known == name
+                || short.is_some_and(|(schema, short)| {
+                    known == short
+                        && index.table.rsplit_once('.').map_or("public", |(s, _)| s) == schema
+                });
+            !same
+        });
     }
 
     /// Remembers functions and domains, which decide what a column default or
@@ -190,7 +244,68 @@ fn keeps_columns(words: &[String]) -> bool {
                     .any(|w| w[0] == "SET" && ["STATISTICS", "STORAGE"].contains(&w[1].as_str()))))
 }
 
-/// The name, table and first column of `CREATE INDEX`, if the parser does not
+/// The names in `DROP INDEX CONCURRENTLY IF EXISTS a, b`.
+fn dropped_indexes(sql: &str) -> Option<Vec<String>> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, text: &str| {
+        let word = words.get(i);
+        word.is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+    };
+    if !is(0, "DROP") || !is(1, "INDEX") {
+        return None;
+    }
+    let mut at = 2;
+    if is(at, "CONCURRENTLY") {
+        at += 1;
+    }
+    if is(at, "IF") {
+        at += 2;
+    }
+    let names = words.get(at..).unwrap_or_default();
+    Some(names.iter().map(|word| word_key(sql, word)).collect())
+}
+
+/// The collation in `ALTER COLUMN column TYPE ... COLLATE name`, without its
+/// schema. `None` stands for the one of the database.
+pub fn new_collation(sql: &str, column: &Ident) -> Option<String> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, options: &[&str]| {
+        let word = words.get(i);
+        word.is_some_and(|w| options.iter().any(|o| w.text.eq_ignore_ascii_case(o)))
+    };
+    let start = (3..words.len()).find(|&i| {
+        // ALTER [COLUMN] x [SET DATA] TYPE
+        let name = if is(i - 1, &["DATA"]) && is(i - 2, &["SET"]) {
+            i.checked_sub(3)
+        } else {
+            Some(i - 1)
+        };
+        words[i].depth == 0
+            && is(i, &["TYPE"])
+            && name.is_some_and(|at| word_key(sql, &words[at]) == identifier(column))
+    })?;
+    let collate = (start + 1..words.len())
+        .take_while(|&i| !(words[i].depth == 0 && is(i, &["ADD", "ALTER", "DROP", "USING"])))
+        .find(|&i| is(i, &["COLLATE"]))?;
+    collation_name(&words.get(collate + 1)?.text)
+}
+
+fn collation_name(name: &str) -> Option<String> {
+    let name = name.rsplit('.').next().unwrap_or_default();
+    (name != "default").then(|| name.to_string())
+}
+
+/// A name as it is used in a [`Schema`], see [`table_key`].
+fn word_key(sql: &str, word: &Word) -> String {
+    let name = word.text.strip_prefix("public.").unwrap_or(&word.text);
+    if sql[word.start..word.end].contains('"') {
+        name.to_string()
+    } else {
+        name.to_lowercase()
+    }
+}
+
+/// The name, table and columns of `CREATE INDEX`, if the parser does not
 /// know a part of it.
 fn unparsed_index(sql: &str) -> Option<(String, IndexDef)> {
     let words = scan_words(sql, Literals::Skip);
@@ -206,7 +321,16 @@ fn unparsed_index(sql: &str) -> Option<(String, IndexDef)> {
     let table = words[on + 1..]
         .iter()
         .find(|w| !w.text.eq_ignore_ascii_case("ONLY"))?;
-    let column = words[on + 1..].iter().find(|w| w.depth == 1)?;
+    let first = words.iter().skip(on + 1).position(|w| w.depth > 0)? + on + 1;
+    let keys = words[first..].iter().take_while(|w| w.depth > 0);
+    let last = keys.clone().last()?;
+    let columns = if keys.clone().any(|w| w.depth > 1) {
+        // Expressions are kept as they are, after the first word.
+        let text = &sql[words[first].start..last.end];
+        vec![words[first].text.clone(), format!("({text})")]
+    } else {
+        keys.map(|w| w.text.clone()).collect()
+    };
     let filter = find("WHERE", on).map(|at| sql[words[at].end..].trim().to_string());
     let name = &words[on - 1].text;
     let table = table.text.strip_prefix("public.").unwrap_or(&table.text);
@@ -214,7 +338,7 @@ fn unparsed_index(sql: &str) -> Option<(String, IndexDef)> {
         name.clone(),
         IndexDef {
             table: table.to_string(),
-            columns: vec![column.text.clone()],
+            columns,
             unique: words[1].text.eq_ignore_ascii_case("UNIQUE"),
             method: None,
             filter,
@@ -228,16 +352,7 @@ fn validated_constraint(sql: &str) -> Option<(String, String)> {
     let at = words
         .iter()
         .position(|w| w.text.eq_ignore_ascii_case("VALIDATE"))?;
-    let key = |i: usize| {
-        let word = words.get(i)?;
-        let quoted = sql[word.start..word.end].contains('"');
-        let name = word.text.strip_prefix("public.").unwrap_or(&word.text);
-        Some(if quoted {
-            name.to_string()
-        } else {
-            name.to_lowercase()
-        })
-    };
+    let key = |i: usize| words.get(i).map(|word| word_key(sql, word));
     let is_constraint = words.get(at + 1)?.text.eq_ignore_ascii_case("CONSTRAINT");
     is_constraint.then_some((key(at.checked_sub(1)?)?, key(at + 2)?))
 }
@@ -281,9 +396,7 @@ fn apply_statement(schema: &mut Schema, statement: &Statement, valid: bool) {
                         schema.tables.shift_remove(&name);
                         schema.indexes.retain(|_, index| index.table != name);
                     }
-                    ObjectType::Index => {
-                        schema.indexes.shift_remove(&name);
-                    }
+                    ObjectType::Index => schema.drop_index(&name),
                     ObjectType::View => {
                         schema.views.shift_remove(&name);
                     }
@@ -308,6 +421,15 @@ fn apply_statement(schema: &mut Schema, statement: &Statement, valid: bool) {
                     filter: create.predicate.as_ref().map(ToString::to_string),
                 },
             );
+        }
+        Statement::AlterIndex {
+            name,
+            operation: AlterIndexOperation::RenameIndex { index_name },
+        } => {
+            let known = schema.indexes.shift_remove(&table_key(name));
+            schema
+                .indexes
+                .extend(known.map(|index| (table_key(index_name), index)));
         }
         Statement::CreateView {
             name,
@@ -358,16 +480,21 @@ fn alter_table(schema: &mut Schema, name: &str, operation: &AlterTableOperation,
             table.constraints.retain(|c| !c.columns.contains(&column));
             schema
                 .indexes
-                .retain(|_, index| index.table != name || !index.columns.contains(&column));
+                .retain(|_, index| index.table != name || index.uses(&column).is_none());
         }
         Op::RenameColumn {
             old_column_name,
             new_column_name,
-        } => rename_column(
-            table,
-            &identifier(old_column_name),
-            &identifier(new_column_name),
-        ),
+        } => {
+            let (old, new) = (identifier(old_column_name), identifier(new_column_name));
+            rename_column(table, &old, &new);
+            let indexes = schema.indexes.values_mut().filter(|i| i.table == name);
+            for key in indexes.flat_map(|index| &mut index.columns) {
+                if key.trim_matches('"').eq_ignore_ascii_case(&old) {
+                    *key = new.clone();
+                }
+            }
+        }
         Op::AlterColumn { column_name, op } => {
             if let Some(column) = table.columns.get_mut(&identifier(column_name)) {
                 match op {
@@ -379,6 +506,7 @@ fn alter_table(schema: &mut Schema, name: &str, operation: &AlterTableOperation,
                     AlterColumnOperation::DropDefault => column.default = None,
                     AlterColumnOperation::SetDataType { data_type, .. } => {
                         column.data_type = canonical_type(data_type);
+                        column.collation = None;
                     }
                     AlterColumnOperation::AddGenerated { .. } => {}
                 }
@@ -471,9 +599,12 @@ fn add_column(table: &mut Table, definition: &ColumnDef) {
             valid: true,
         });
     }
-    table
-        .columns
-        .insert(name, column(&definition.data_type, options()));
+    let mut column = column(&definition.data_type, options());
+    column.collation = definition.collation.as_ref().and_then(|collation| {
+        let name = collation.0.last()?;
+        collation_name(&name.value)
+    });
+    table.columns.insert(name, column);
 }
 
 fn column<'a>(data_type: &DataType, options: impl Iterator<Item = &'a ColumnOption>) -> Column {
@@ -481,6 +612,7 @@ fn column<'a>(data_type: &DataType, options: impl Iterator<Item = &'a ColumnOpti
         data_type: canonical_type(data_type),
         nullable: true,
         default: None,
+        collation: None,
     };
     for option in options {
         match option {

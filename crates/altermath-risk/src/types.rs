@@ -244,6 +244,7 @@ mod tests {
             data_type: data_type.to_string(),
             nullable: true,
             default: None,
+            collation: None,
         };
         for (old, new, expected) in [
             ("integer(11)", "integer", Same),

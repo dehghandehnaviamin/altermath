@@ -23,7 +23,8 @@ pub(crate) struct FileState {
     pub created: HashSet<String>,
     /// Tables created with `IF NOT EXISTS`, or under a condition, that no
     /// earlier file creates. They are new unless the file runs for the second
-    /// time, so nobody waits for their locks.
+    /// time, so nobody waits for their locks. In lower case, as some migrations
+    /// spell a name in more than one way.
     pub probably_created: HashSet<String>,
     /// Tables dropped or renamed earlier in the file.
     pub gone: HashSet<String>,
@@ -71,7 +72,10 @@ impl FileState {
 
     /// Like [`Self::is_new`], but not certain enough to accept a loss of data.
     pub fn is_probably_new(&self, table: &str) -> bool {
-        self.is_new(table) || self.probably_created.contains(without_public(table))
+        self.is_new(table)
+            || self
+                .probably_created
+                .contains(&without_public(table).to_lowercase())
     }
 
     /// The table that is rebuilt by dropping `table` now.

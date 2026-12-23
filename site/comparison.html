@@ -1,0 +1,31 @@
+<article>
+<p class="crumbs"><a href="{{up}}">Altermath</a></p>
+<h1>A personal comparison with other tools</h1>
+<p class="lead"><a href="https://github.com/sbdchd/squawk">Squawk</a>, <a href="https://github.com/flvmnt/pgfence">pgfence</a> and <a href="https://github.com/mickelsamuel/migrationpilot">MigrationPilot</a> are good open source linters for PostgreSQL migrations, and one of them may suit you better. This is how all four did on the same files.</p>
+<p><strong>This is a personal benchmark by the author of Altermath</strong>, who is not neutral. It was made once, in December 2026, on one machine: an Apple M1 with 8 GB of memory, macOS 27.2 and PostgreSQL 17.7. Other files, versions, options and machines give other numbers.</p>
+
+<section>
+<h2>Statements that block a table in use</h2>
+<p>All 1,168 migrations of 12 open source projects ran on a real server. In 709 statements, PostgreSQL rewrote, scanned or indexed a table in use while others had to wait. The table shows how many of them each tool found, and how many of its findings about this were right.</p>
+{{accuracy}}
+<p>Squawk had the largest share of right findings. Most of the other findings of pgfence and MigrationPilot are about tables that the same file creates, which can be a choice: such a warning is still useful if the table may exist already.</p>
+<p>No rule of Altermath had been tried on these projects before. The mistakes that this run showed are corrected in the version after beta.7, which is why its later results are not in the table.</p>
+</section>
+
+<section>
+<h2>Speed</h2>
+<p>The median of several runs, on the same machine while it was also doing other work.</p>
+{{speed}}
+<p>Squawk is about three times as fast as Altermath on many files. A pull request has only a few, and for those all four are fast enough.</p>
+</section>
+
+<section>
+<h2>What it does not say</h2>
+<ul>
+<li>Findings about lost data, renamed columns, timeouts and style are not compared.</li>
+<li>The author of Altermath decided which rules answer the question. A mistake there would hurt the other tools most.</li>
+<li>Only PostgreSQL 17 was used, and later versions of each tool may do better.</li>
+</ul>
+<p><a href="{{repo}}/blob/main/bench/comparison.md">The full method</a> names the projects, options and rules. If something is wrong or unfair to a tool, please <a href="{{repo}}/issues">open an issue</a>, and it will be corrected.</p>
+</section>
+</article>

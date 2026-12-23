@@ -3,8 +3,8 @@
 use altermath_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
 use altermath_parser::words::{scan_words, upper_words, Literals};
 use altermath_parser::ParsedStatement;
-use altermath_schema::model::{Column, ConstraintKind, Table};
-use altermath_schema::{canonical_type, column_key, table_key};
+use altermath_schema::model::{Column, ConstraintKind, IndexUse, Table};
+use altermath_schema::{canonical_type, column_key, new_collation, table_key};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, AssignmentTarget, BinaryOperator, ColumnDef,
     ColumnOption, DataType, Expr, FromTable, GeneratedAs, GeneratedExpressionMode, Ident,
@@ -519,11 +519,12 @@ impl Alter<'_> {
                 }));
             }
             // MySQL parses inline REFERENCES but ignores it. PostgreSQL does not
-            // check existing rows when the new column is NULL in all of them.
+            // check existing rows when the new column has no default, but does
+            // when that is NULL.
             let checked = match scope.database {
                 DatabaseKind::MySQL => false,
                 DatabaseKind::MariaDB => !scope.file.foreign_keys_off,
-                _ => filled,
+                _ => filled || traits.explicit_null,
             };
             if traits.foreign_key && checked {
                 findings.push(self.foreign_key());
@@ -771,9 +772,19 @@ impl Alter<'_> {
                 let from_time = change == TypeChange::Unclear
                     && using.is_none()
                     && new.starts_with("timestamp");
+                let in_place = matches!(change, TypeChange::Same | TypeChange::Cheap)
+                    || (change == TypeChange::TimeZone && scope.file.utc.is_some());
                 match change {
-                    TypeChange::Same | TypeChange::Cheap => Vec::new(),
-                    TypeChange::TimeZone if scope.file.utc.is_some() => Vec::new(),
+                    _ if in_place => {
+                        let sorts_anew =
+                            change == TypeChange::TimeZone || self.changes_collation(name);
+                        let indexes = self.rebuilt_indexes(name, sorts_anew);
+                        if indexes.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![self.rebuild_indexes(name, data_type, &indexes)]
+                        }
+                    }
                     TypeChange::TimeZone => vec![self.change_time_zone(name, &new)],
                     _ if from_time => vec![self.change_time_zone(name, &new)],
                     _ if using.as_ref().is_some_and(shifts_time)
@@ -797,6 +808,81 @@ impl Alter<'_> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether `ALTER COLUMN ... TYPE` gives a known column another collation.
+    fn changes_collation(&self, name: &Ident) -> bool {
+        let known = self.known.and_then(|t| t.columns.get(&column_key(name)));
+        known.is_some_and(|column| column.collation != new_collation(self.sql, name))
+    }
+
+    /// The indexes that PostgreSQL builds again although the rows stay as they
+    /// are. `sorts_anew` is set if the values are compared in another way.
+    fn rebuilt_indexes(&self, name: &Ident, sorts_anew: bool) -> Vec<String> {
+        let column = column_key(name);
+        let table = without_public(&self.table);
+        let known = &self.scope.known.indexes;
+        let indexes = known.iter().filter(|(_, index)| {
+            // Names without quotes may differ in case.
+            index.table.eq_ignore_ascii_case(table)
+                && match index.uses(&column) {
+                    Some(IndexUse::Computed) => true,
+                    Some(IndexUse::Key) => sorts_anew,
+                    None => false,
+                }
+        });
+        let constraints = self.known.into_iter().flat_map(|table| &table.constraints);
+        let keys = constraints.filter(|constraint| {
+            matches!(
+                constraint.kind,
+                ConstraintKind::PrimaryKey | ConstraintKind::Unique
+            ) && sorts_anew
+                && constraint.columns.contains(&column)
+        });
+        indexes
+            .map(|(name, _)| name.clone())
+            .chain(keys.map(|key| key.effective_name(table)))
+            .collect()
+    }
+
+    fn rebuild_indexes(&self, name: &Ident, data_type: &DataType, indexes: &[String]) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        let column = name.value.as_str();
+        let names = indexes.join("`, `");
+        let mut objects = self.column_objects(column);
+        objects.extend(indexes.iter().map(|index| format!("index:{index}")));
+        scope
+            .finding(
+                "alter-column-type",
+                Severity::High,
+                RiskCategory::Downtime,
+                "sql-altertable.html#SQL-ALTERTABLE-NOTES",
+            )
+            .affected_objects(objects)
+            .title(format!("ALTER COLUMN TYPE {table}.{column} to {data_type}"))
+            .description(format!(
+                "`{table}` is locked for reads and writes while `{names}` is built again."
+            ))
+            .technical_explanation(
+                "The rows stay as they are, but the index does not. PostgreSQL builds it again if \
+                 the values are compared in another way, as with another collation or between \
+                 timestamp and timestamptz, and always if it has an expression or a WHERE clause.",
+            )
+            .operational_impact("The whole table is read for each index.")
+            .production_impact("Queries on the table wait until the indexes are built.")
+            .estimated_lock(scope.long_lock())
+            .estimated_runtime("Proportional to table size")
+            .rollback_difficulty(RollbackDifficulty::Partial)
+            .safer_alternative(
+                "1. DROP INDEX CONCURRENTLY for the index, if queries can do without it\n\
+                 2. Change the type, which then takes milliseconds\n\
+                 3. CREATE INDEX CONCURRENTLY to build it again",
+            )
+            .recommendation("Build the index outside of the lock on a large table.")
+            .confidence(0.9)
+            .probability(0.9)
+            .build()
     }
 
     /// Between `timestamp` and `timestamptz`.
@@ -890,6 +976,7 @@ impl Alter<'_> {
             data_type: canonical_type(data_type),
             nullable: !options.iter().any(|o| matches!(o, ColumnOption::NotNull)),
             default: None,
+            collation: None,
         };
         // The character set and values that are computed also decide.
         let others = options.iter().any(|option| {
@@ -1162,6 +1249,8 @@ impl Alter<'_> {
 struct ColumnTraits<'a> {
     required: bool,
     default: Option<&'a Expr>,
+    /// `DEFAULT NULL`, which is not a default otherwise.
+    explicit_null: bool,
     unique: bool,
     primary: bool,
     check: bool,
@@ -1187,7 +1276,7 @@ impl<'a> ColumnTraits<'a> {
         for option in &definition.options {
             match &option.option {
                 ColumnOption::NotNull => traits.required = true,
-                ColumnOption::Default(Expr::Value(Value::Null)) => {}
+                ColumnOption::Default(Expr::Value(Value::Null)) => traits.explicit_null = true,
                 ColumnOption::Default(expr) => traits.default = Some(expr),
                 ColumnOption::Unique { is_primary, .. } => {
                     traits.unique = true;

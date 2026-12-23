@@ -234,6 +234,7 @@ def layout(path, title, description, body, up, data=None):
 <a href="{up}#rules">Rules</a>
 <a href="{up}#install">Install</a>
 <a href="{up}guides/django/">Django</a>
+<a href="{up}comparison/">Comparison</a>
 <a href="{REPO}">GitHub</a>
 </nav>
 </header>
@@ -435,6 +436,32 @@ def django_page(tool, version):
     )
 
 
+def comparison_page():
+    """The page in site/comparison.html, with the tables of bench/comparison.md."""
+    up = "../"
+    text = (ROOT / "bench/comparison.md").read_text(encoding="utf-8")
+    values = {"up": up, "repo": REPO}
+    for name in ("accuracy", "speed"):
+        found = re.search(rf"<!-- {name} -->(.*?)<!-- end of {name} -->", text, re.S)
+        if not found:
+            fail(f"bench/comparison.md: the table {name} is missing")
+        head, _, *rows = [
+            [cell.strip() for cell in line.strip("| ").split("|")] for line in found.group(1).split("\n") if line.strip()
+        ]
+        cells = "".join("<tr>" + "".join(f"<td>{inline(cell)}</td>" for cell in row) + "</tr>" for row in rows)
+        titles = "".join(f"<th>{esc(cell)}</th>" for cell in head)
+        values[name] = f'<div class="scroll"><table><thead><tr>{titles}</tr></thead><tbody>{cells}</tbody></table></div>'
+    body = (SITE / "comparison.html").read_text(encoding="utf-8")
+    body = re.sub(r"\{\{(\w+)\}\}", lambda match: values[match.group(1)], body)
+    return layout(
+        "comparison/",
+        "Altermath, Squawk, pgfence and MigrationPilot",
+        "A personal benchmark of four open source linters for PostgreSQL migrations on 12 open source projects, with the method and its limits.",
+        body,
+        up,
+    )
+
+
 def home_page(tool, pages, docs, results, version):
     groups = []
     for key, (title, text) in GROUPS.items():
@@ -561,6 +588,7 @@ def main():
 
     files = {"": home_page(tool, pages, docs, results, version), "rules/schema-diff/": diff_page(tool, diff_docs)}
     files["guides/django/"] = django_page(tool, version)
+    files["comparison/"] = comparison_page()
     for name, page in pages.items():
         files[f"rules/{name}/"] = rule_page(name, page, docs[name], results[name], pages, version)
 

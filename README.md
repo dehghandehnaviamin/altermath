@@ -198,7 +198,20 @@ Command-line options take precedence over the file. An invalid file is an error,
 
 [bench/README.md](bench/README.md) shows what this means in practice: 77 labelled MySQL and MariaDB migrations, checked on real servers, with everything Altermath misses or reports without need.
 
-For PostgreSQL, the migrations of 19 open source projects, 21,595 statements, were run on version 17 and compared with the findings. No table rewrite and no scan under a blocking lock was missed. Of the findings about rewrites, scans and index builds, 85 to 99 percent were confirmed, depending on the rule. The rules were corrected with the same files, so expect a little less for yours.
+For PostgreSQL, the migrations of 19 open source projects, 21,595 statements, were run on version 17 and compared with the findings. 2,920 of them rewrite, scan or index a table in use while it is locked. All of these are found, and 97 percent of the findings about them were confirmed. The rules were corrected with the same files, so expect a little less for yours: on 12 other projects, the first run found 99.7 percent, and 96 percent of the findings were right.
+
+## Other tools
+
+[Squawk](https://github.com/sbdchd/squawk), [pgfence](https://github.com/flvmnt/pgfence) and [MigrationPilot](https://github.com/mickelsamuel/migrationpilot) are good open source linters for PostgreSQL, and one of them may suit you better. This is how all four did on the 12 projects above, for statements that rewrite, scan or index a table in use:
+
+| Tool | Statements found | Findings that were right | 3,768 files |
+|---|---|---|---|
+| Altermath 1.0.0-beta.7 | 99.7% | 96.2% | 0.52 s |
+| pgfence 0.10.0 | 99.2% | 81.5% | 1.9 s |
+| Squawk 2.75.0 | 95.8% | 96.8% | 0.15 s |
+| MigrationPilot 1.6.4 | 92.0% | 49.5% | 8.4 s |
+
+**This is a personal benchmark by the author of Altermath**, made once in December 2026 on one machine: an Apple M1 with 8 GB of memory, macOS 27.2 and PostgreSQL 17.7. It covers only this one question, and other files and machines give other numbers. [bench/comparison.md](bench/comparison.md) has the method, its limits, and what the other tools do better.
 
 ## Architecture
 
@@ -218,7 +231,7 @@ altermath/
 │   ├── altermath-html/         # HTML reports
 │   ├── altermath-theme/        # Color themes
 │   └── altermath-terminal/     # TUI (ratatui)
-├── bench/                 # Labelled MySQL and MariaDB migrations
+├── bench/                 # Labelled MySQL and MariaDB migrations, comparison with other tools
 ├── fixtures/              # Test migrations
 └── docs/                  # Documentation
 ```

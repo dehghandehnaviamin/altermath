@@ -134,7 +134,9 @@ A column definition is changed.
 
 PostgreSQL's `ALTER COLUMN ... TYPE` and MySQL's `MODIFY` and `CHANGE`. When the current type is known, a change that PostgreSQL makes without writing the table again, such as `VARCHAR(50)` to `VARCHAR(100)`, is not reported. Otherwise it is.
 
-From `TIMESTAMP` to `TIMESTAMPTZ` or back is Medium: it is only cheap when the session uses UTC, so put `SET timezone = 'UTC'` before it.
+Even then, PostgreSQL builds some indexes again while the table is locked: those with an expression or a `WHERE` clause that depend on the column, and all of its indexes if the collation changes. This is reported when the indexes are known from earlier statements.
+
+From `TIMESTAMP` to `TIMESTAMPTZ` or back is Medium: it is only cheap when the session uses UTC, so put `SET timezone = 'UTC'` before it. The indexes on the column are still built again, which is High when they are known.
 
 ### alter-type
 
@@ -182,7 +184,7 @@ A foreign key is validated while writes are blocked.
 
 **Severity:** High
 
-Not reported with `NOT VALID`, nor on PostgreSQL for a new column without a default: it is `NULL` in every row, so nothing is checked. On MySQL and MariaDB, not reported while `FOREIGN_KEY_CHECKS` is off, see `integrity-checks-off`. MySQL ignores `REFERENCES` in the definition of a column, MariaDB does not.
+Not reported with `NOT VALID`, nor on PostgreSQL for a new column without a default: it is `NULL` in every row, so nothing is checked. With `DEFAULT NULL` PostgreSQL does check, so leave that out. On MySQL and MariaDB, not reported while `FOREIGN_KEY_CHECKS` is off, see `integrity-checks-off`. MySQL ignores `REFERENCES` in the definition of a column, MariaDB does not.
 
 ### add-check-constraint
 

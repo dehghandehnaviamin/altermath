@@ -204,8 +204,32 @@ fn simplify_postgres(sql: &str) -> Option<String> {
     if is(0, "CREATE") && is(1, "UNLOGGED") {
         edits.push((words[1].start, words[1].end, ""));
     }
+    // Whether the words before belong to ALTER COLUMN x TYPE ...
+    let mut in_type = false;
     for i in 2..words.len() {
         let opens = sql[words[i].end..].trim_start().starts_with('(');
+        if words[i].depth == 0 && is(0, "ALTER") {
+            in_type |= is(i, "TYPE") && i > 4;
+            in_type &= !["ADD", "ALTER", "DROP", "USING"].iter().any(|w| is(i, w));
+            // The rules read the collation from the statement itself.
+            if in_type && is(i, "COLLATE") && i + 1 < words.len() {
+                edits.push((words[i].start, words[i + 1].end, ""));
+            }
+        }
+        // x TEXT NOT NULL COLLATE "C", as pg_dump writes it
+        if is(0, "CREATE") && is(i, "COLLATE") && is(i - 1, "NULL") && i + 1 < words.len() {
+            let start = if is(i - 2, "NOT") { i - 2 } else { i - 1 };
+            let (start, end) = (words[start].start, words[i + 1].end);
+            edits.push((start, start, &sql[words[i].start..end]));
+            edits.push((start, start, " "));
+            edits.push((words[i].start, end, ""));
+        }
+        // CREATE TABLE b (...) INHERITS (a), whose columns are not known then
+        if is(0, "CREATE") && is(i, "INHERITS") && words[i].depth == 0 && opens {
+            if let Some(length) = sql[words[i].end..].find(')') {
+                edits.push((words[i].start, words[i].end + length + 1, ""));
+            }
+        }
         // FOREIGN KEY (b_id) REFERENCES b, which means its primary key
         if is(i - 1, "REFERENCES") && !opens {
             let key = (2..i).rev().find(|&at| is(at, "FOREIGN") || is(at, "ADD"));
@@ -452,6 +476,11 @@ mod tests {
             "CREATE TABLE a (b_id INT, c INT REFERENCES c, FOREIGN KEY (b_id) REFERENCES b)",
             "CREATE TABLE a (x INT, y INT, PRIMARY KEY (x) INCLUDE (y), CHECK (x > 0))",
             "CREATE UNLOGGED TABLE a (x INT)",
+            "CREATE TABLE a () INHERITS (b)",
+            "CREATE TABLE a (x VARCHAR(9) NOT NULL COLLATE pg_catalog.\"C\", y TEXT NULL COLLATE b)",
+            "CREATE TABLE a (x INT) INHERITS (b, s.c)",
+            "ALTER TABLE a ALTER COLUMN x TYPE TEXT COLLATE \"C\"",
+            "ALTER TABLE a ALTER x SET DATA TYPE TEXT COLLATE pg_catalog.\"C\" USING x::text, ADD y INT",
         ] {
             let statements = extract_statements(sql, DatabaseKind::PostgreSQL);
             assert_eq!(statements.len(), 1, "{sql}");

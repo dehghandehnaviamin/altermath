@@ -63,7 +63,7 @@ a:hover { text-decoration-thickness: 2px; }
   padding: 1.25rem 0;
   border-bottom: 1px solid var(--line);
 }
-.top nav { display: flex; gap: 1.5rem; }
+.top nav { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .top a { text-decoration: none; }
 .top a:hover { text-decoration: underline; }
 .top nav a { color: var(--ink); padding: 0.25rem 0; }
@@ -195,7 +195,7 @@ dd { margin: 0; }
 
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 0 1rem; }
 .pair h3 { margin-top: 0.5rem; font: 600 0.9375rem var(--mono); letter-spacing: 0; }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; margin-bottom: 1rem; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
 th, td { padding: 0.55rem 1rem 0.55rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: baseline; }
 
@@ -208,7 +208,7 @@ footer { margin-top: 5rem; padding: 1.5rem 0 3rem; border-top: 1px solid var(--l
 }
 
 @media (max-width: 36rem) {
-  .top nav { gap: 1.25rem; }
+  .top nav { gap: 0 1.25rem; }
   .lane, .hero .lane { grid-template-columns: 3.75rem 1fr; gap: 0.15rem 0.5rem; }
   .lane-state { grid-column: 2; }
   .steps li { padding-left: 2.5rem; }
