@@ -1,6 +1,6 @@
-- id: migration_guard
-  name: migration_guard
-  description: Find risky statements in SQL migrations. Needs migration_guard on the PATH.
-  entry: migration_guard ci
+- id: altermath
+  name: Altermath
+  description: Find risky statements in SQL migrations. Needs altermath on the PATH.
+  entry: altermath ci
   language: system
   types: [sql]

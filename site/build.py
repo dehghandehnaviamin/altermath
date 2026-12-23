@@ -4,7 +4,7 @@
     cargo build --release && python3 site/build.py
 
 The pages are written to target/site. Every SQL example is checked with
-migration_guard, so a page cannot show a result that the tool does not give.
+altermath, so a page cannot show a result that the tool does not give.
 Needs Python 3.11 or newer and no other packages.
 """
 
@@ -21,8 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
-REPO = "https://github.com/dehghandehnaviamin/migration_guard"
-BASE = "https://dehghandehnaviamin.github.io/migration_guard/"
+REPO = "https://github.com/dehghandehnaviamin/altermath"
+BASE = "https://dehghandehnaviamin.github.io/altermath/"
 
 GROUPS = {
     "data": ("Data loss", "Rows are deleted or overwritten, and only a backup brings them back."),
@@ -205,7 +205,7 @@ def layout(path, title, description, body, up, data=None):
 <meta name="description" content="{esc(description)}">
 <link rel="canonical" href="{url}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="migration_guard">
+<meta property="og:site_name" content="Altermath">
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(description)}">
 <meta property="og:url" content="{url}">
@@ -218,7 +218,7 @@ def layout(path, title, description, body, up, data=None):
 <body>
 <a class="skip" href="#main">Skip to the content</a>
 <header class="top">
-<a class="brand" href="{up or './'}">migration_guard</a>
+<a class="brand" href="{up or './'}">Altermath</a>
 <nav aria-label="Main">
 <a href="{up}#rules">Rules</a>
 <a href="{up}#install">Install</a>
@@ -229,7 +229,7 @@ def layout(path, title, description, body, up, data=None):
 {body}
 </main>
 <footer>
-<p>migration_guard is open source under the MIT license. Found a mistake on this page? <a href="{REPO}/issues">Open an issue</a>.</p>
+<p>Altermath is open source under the MIT license. Found a mistake on this page? <a href="{REPO}/issues">Open an issue</a>.</p>
 </footer>
 </body>
 </html>
@@ -338,9 +338,9 @@ def rule_page(name, page, doc, finding, pages, version):
 
 <section>
 <h2>Check your own migrations</h2>
-<p>migration_guard reads the SQL files and never connects to a database.</p>
-{shell_block(f"migration_guard {dialect_option}analyze migrations/", "Command")}
-<p><a href="{up}#install">Install it or add it to GitHub Actions</a>. If the rule does not suit your project, turn it off in <code>migration_guard.toml</code>:</p>
+<p>Altermath reads the SQL files and never connects to a database.</p>
+{shell_block(f"altermath {dialect_option}analyze migrations/", "Command")}
+<p><a href="{up}#install">Install it or add it to GitHub Actions</a>. If the rule does not suit your project, turn it off in <code>altermath.toml</code>:</p>
 {shell_block(f'[rules]{chr(10)}ignore_rules = ["{name}"]', "Configuration")}
 </section>
 
@@ -353,7 +353,7 @@ def rule_page(name, page, doc, finding, pages, version):
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
         "itemListElement": [
-            {"@type": "ListItem", "position": 1, "name": "migration_guard", "item": BASE},
+            {"@type": "ListItem", "position": 1, "name": "Altermath", "item": BASE},
             {"@type": "ListItem", "position": 2, "name": page["title"], "item": f"{BASE}rules/{name}/"},
         ],
     }
@@ -374,10 +374,10 @@ def diff_page(tool, docs):
     body = f"""<article>
 <p class="crumbs"><a href="{up}#rules">Rules</a></p>
 <h1>Compare two SQL schema files</h1>
-<p class="lead">Give <code>migration_guard compare</code> the schema before and after a change. It lists what was added, removed or changed, and how risky that is.</p>
+<p class="lead">Give <code>altermath compare</code> the schema before and after a change. It lists what was added, removed or changed, and how risky that is.</p>
 <section>
 <h2>Example</h2>
-{shell_block("migration_guard compare before.sql after.sql", "Command")}
+{shell_block("altermath compare before.sql after.sql", "Command")}
 <div class="pair">
 <div><h3>before.sql</h3>{sql_block(files["before.sql"])}</div>
 <div><h3>after.sql</h3>{sql_block(files["after.sql"])}</div>
@@ -415,7 +415,7 @@ def home_page(pages, docs, results, version):
 
     example = pages["set-not-null"]
     workflow = f"""- uses: actions/checkout@v7
-- uses: dehghandehnaviamin/migration_guard@v{version}
+- uses: dehghandehnaviamin/altermath@v{version}
   with:
     paths: migrations
     dialect: postgresql
@@ -423,7 +423,7 @@ def home_page(pages, docs, results, version):
     body = f"""<div class="hero">
 <div>
 <h1>Find risky SQL migrations before they reach production</h1>
-<p class="lead">migration_guard reads your migration files and reports data loss, long locks and changes that break the running application. It explains each problem and suggests a safer way.</p>
+<p class="lead">See the aftermath of your <code>ALTER</code> before you run it. Altermath reads your migration files and reports data loss, long locks and changes that break the running application. It explains each problem and suggests a safer way.</p>
 <p>For PostgreSQL, MySQL, MariaDB and SQLite. Free and open source, works offline, never connects to a database.</p>
 <p class="actions"><a class="button" href="#install">Install</a> <a href="#rules">See the {len(pages)} rules</a></p>
 </div>
@@ -438,9 +438,9 @@ def home_page(pages, docs, results, version):
 <section id="install">
 <h2>Install</h2>
 <p>Download a binary for Linux, macOS or Windows from the <a href="{REPO}/releases">releases</a>, or build it with Rust 1.88 or newer:</p>
-{shell_block(f"cargo install --locked --tag v{version} {chr(92)}{chr(10)}  --git {REPO} migration_guard", "Install command")}
+{shell_block(f"cargo install --locked --tag v{version} {chr(92)}{chr(10)}  --git {REPO} altermath", "Install command")}
 <p>Then check your migrations:</p>
-{shell_block("migration_guard analyze migrations/", "Command")}
+{shell_block("altermath analyze migrations/", "Command")}
 <h3>GitHub Actions</h3>
 <p>The job fails when a migration is riskier than you allow, and the findings appear on the lines of the pull request.</p>
 {shell_block(workflow, "Workflow steps")}
@@ -456,7 +456,7 @@ def home_page(pages, docs, results, version):
     data = {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
-        "name": "migration_guard",
+        "name": "Altermath",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
         "softwareVersion": version,
@@ -466,7 +466,7 @@ def home_page(pages, docs, results, version):
     }
     return layout(
         "",
-        "migration_guard: find risky SQL migrations",
+        "Altermath: find risky SQL migrations",
         "Linter for SQL migrations. Finds data loss, long locks and breaking changes in PostgreSQL, MySQL, MariaDB and SQLite, and suggests a safer way.",
         body,
         "",
@@ -502,7 +502,7 @@ def check_links(out):
 
 def main():
     parser = argparse.ArgumentParser(description="Build the website")
-    parser.add_argument("--tool", type=Path, default=ROOT / "target/release/migration_guard", help="migration_guard binary")
+    parser.add_argument("--tool", type=Path, default=ROOT / "target/release/altermath", help="altermath binary")
     parser.add_argument("--out", type=Path, default=ROOT / "target/site", help="output folder, replaced on every run")
     args = parser.parse_args()
 

@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --package migration_guard
+      - run: cargo build --release --locked --package altermath
       # Fails when an example no longer gives the result that its page shows.
       - run: python3 site/build.py
       - if: github.event_name != 'pull_request'

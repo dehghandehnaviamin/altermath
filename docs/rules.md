@@ -266,7 +266,7 @@ On MySQL and MariaDB, the SQL that `PREPARE` runs is analyzed when it is written
 
 ## Schema diff rules
 
-Reported by `migration_guard compare` only.
+Reported by `altermath compare` only.
 
 ### diff-table-added
 

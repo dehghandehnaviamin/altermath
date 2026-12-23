@@ -1,0 +1,31 @@
+[package]
+name = "altermath"
+description = "Finds risky statements in SQL migrations before they reach production"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["sql", "migration", "database", "lint", "ci"]
+categories = ["command-line-utilities", "database", "development-tools"]
+
+[[bin]]
+name = "altermath"
+path = "src/main.rs"
+
+[dependencies]
+altermath-core = { workspace = true }
+altermath-parser = { workspace = true }
+altermath-engine = { workspace = true }
+altermath-report = { workspace = true }
+altermath-html = { workspace = true }
+altermath-theme = { workspace = true }
+altermath-terminal = { workspace = true }
+altermath-advisor = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -1,5 +1,5 @@
-name: migration_guard
-description: Find risky statements in SQL migrations before they reach production
+name: Altermath
+description: Lint SQL migrations for data loss, long locks and breaking changes before they reach production
 branding:
   icon: shield
   color: blue
@@ -15,7 +15,7 @@ inputs:
     description: Lowest severity that fails the check. Defaults to the configuration file
     default: ""
   config:
-    description: Configuration file. Defaults to migration_guard.toml, if present
+    description: Configuration file. Defaults to altermath.toml, if present
     default: ""
   sarif-file:
     description: Also write the findings to this SARIF file
@@ -29,22 +29,22 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install migration_guard
+    - name: Install Altermath
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         VERSION: ${{ inputs.version }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_PATH: ${{ github.action_path }}
-        REPOSITORY: ${{ github.action_repository || 'dehghandehnaviamin/migration_guard' }}
-        BIN_DIR: ${{ runner.temp }}/migration_guard
+        REPOSITORY: ${{ github.action_repository || 'dehghandehnaviamin/altermath' }}
+        BIN_DIR: ${{ runner.temp }}/altermath
       run: |
         set -euo pipefail
         mkdir -p "$BIN_DIR"
         if [ "$VERSION" = source ]; then
-          cargo build --release --locked --package migration_guard \
+          cargo build --release --locked --package altermath \
             --manifest-path "$ACTION_PATH/Cargo.toml" --target-dir "$ACTION_PATH/target"
-          cp "$ACTION_PATH/target/release/migration_guard"* "$BIN_DIR/"
+          cp "$ACTION_PATH/target/release/altermath"* "$BIN_DIR/"
         else
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) target=x86_64-unknown-linux-musl ;;
@@ -52,12 +52,12 @@ runs:
             macOS-X64) target=x86_64-apple-darwin ;;
             macOS-ARM64) target=aarch64-apple-darwin ;;
             Windows-X64) target=x86_64-pc-windows-msvc ;;
-            *) echo "::error::no migration_guard binary for $RUNNER_OS $RUNNER_ARCH"; exit 2 ;;
+            *) echo "::error::no altermath binary for $RUNNER_OS $RUNNER_ARCH"; exit 2 ;;
           esac
           if [ -z "$VERSION" ] && [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             VERSION=$ACTION_REF
           fi
-          name="migration_guard-$target.tar.gz"
+          name="altermath-$target.tar.gz"
           cd "$BIN_DIR"
           # Without a tag, gh picks the latest release.
           gh release download ${VERSION:+"$VERSION"} --repo "$REPOSITORY" --clobber \
@@ -78,7 +78,7 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         CONFIG: ${{ inputs.config }}
         SARIF_FILE: ${{ inputs.sarif-file }}
-        BIN_DIR: ${{ runner.temp }}/migration_guard
+        BIN_DIR: ${{ runner.temp }}/altermath
       run: |
         args=()
         if [ -n "$DIALECT" ]; then args+=(--dialect "$DIALECT"); fi
@@ -90,4 +90,4 @@ runs:
         while IFS= read -r path; do
           if [ -n "$path" ]; then args+=("$path"); fi
         done <<< "$PATHS"
-        "$BIN_DIR/migration_guard" "${args[@]}"
+        "$BIN_DIR/altermath" "${args[@]}"

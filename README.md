@@ -1,11 +1,11 @@
-# Migration Guard
+# Altermath
 
-**Finds risky statements in SQL migrations before they reach production.**
+**See the aftermath of your `ALTER` before you run it.** Altermath finds risky statements in SQL migrations before they reach production.
 
-migration_guard reads migration files and reports data loss, long locks, statements that break the running application, and changes that are hard to undo. It explains each problem and suggests a safer way. It works offline and never connects to a database.
+It reads migration files and reports data loss, long locks, statements that break the running application, and changes that are hard to undo. It explains each problem, suggests a safer way, works offline and never connects to a database.
 
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite
-- **Rules:** [about 30](https://dehghandehnaviamin.github.io/migration_guard/#rules), each with an example and a safer way
+- **Rules:** [about 30](https://dehghandehnaviamin.github.io/altermath/#rules), each with an example and a safer way
 - **CI:** exit codes, a GitHub Action, SARIF, and annotations on the lines with findings
 - **Reports:** terminal, interactive TUI, HTML, Markdown, JSON, CSV and SARIF
 - **More:** rollback SQL, zero-downtime analysis and schema comparison
@@ -15,34 +15,34 @@ migration_guard reads migration files and reports data loss, long locks, stateme
 The current version is a beta. To build it, with Rust 1.88 or newer:
 
 ```bash
-cargo install --locked --git https://github.com/dehghandehnaviamin/migration_guard --tag v1.0.0-beta.4 migration_guard
+cargo install --locked --git https://github.com/dehghandehnaviamin/altermath --tag v1.0.0-beta.4 altermath
 ```
 
-Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/migration_guard/releases). Unpack the archive for your system and put `migration_guard` on your `PATH`.
+Binaries for Linux, macOS and Windows are attached to each [release](https://github.com/dehghandehnaviamin/altermath/releases). Unpack the archive for your system and put `altermath` on your `PATH`.
 
 The macOS binaries are not notarized by Apple, so macOS may block one that was downloaded with a browser. After checking the file against its `.sha256`, remove the download mark in the unpacked folder:
 
 ```bash
-xattr -d com.apple.quarantine migration_guard
+xattr -d com.apple.quarantine altermath
 ```
 
 ## Quick Start
 
 ```bash
 # Analyze files or directories
-migration_guard analyze migrations/
+altermath analyze migrations/
 
 # Fail when a file is riskier than allowed
-migration_guard ci migrations/
+altermath ci migrations/
 
 # Another database
-migration_guard --dialect mysql analyze migrations/
+altermath --dialect mysql analyze migrations/
 ```
 
 ```
-$ migration_guard analyze fixtures/unsafe/001_drop_column.sql
+$ altermath analyze fixtures/unsafe/001_drop_column.sql
 
-migration_guard  postgresql
+altermath  postgresql
 ────────────────────────────────────────────────────────────
 
 Deployment: DO NOT DEPLOY
@@ -71,7 +71,7 @@ Findings (2)
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: dehghandehnaviamin/migration_guard@v1.0.0-beta.4
+- uses: dehghandehnaviamin/altermath@v1.0.0-beta.4
   with:
     paths: migrations
     dialect: postgresql
@@ -96,20 +96,20 @@ In a project with existing migrations, pass only the new files, since old ones c
       echo "END_OF_FILES"
     } >> "$GITHUB_OUTPUT"
 - if: steps.new.outputs.files != ''
-  uses: dehghandehnaviamin/migration_guard@v1.0.0-beta.4
+  uses: dehghandehnaviamin/altermath@v1.0.0-beta.4
   with:
     paths: ${{ steps.new.outputs.files }}
 ```
 
 ### pre-commit
 
-The hook uses the `migration_guard` on your `PATH`:
+The hook uses the `altermath` on your `PATH`:
 
 ```yaml
-- repo: https://github.com/dehghandehnaviamin/migration_guard
+- repo: https://github.com/dehghandehnaviamin/altermath
   rev: v1.0.0-beta.4
   hooks:
-    - id: migration_guard
+    - id: altermath
       files: ^migrations/
 ```
 
@@ -129,7 +129,7 @@ The hook uses the `migration_guard` on your `PATH`:
 
 ## Configuration
 
-Create `migration_guard.toml` in the directory you run the tool from. All settings are optional. `ignore_rules`, `severity_overrides` and `min_safety_score` are not set by default; the other values below are the defaults:
+Create `altermath.toml` in the directory you run the tool from. All settings are optional. `ignore_rules`, `severity_overrides` and `min_safety_score` are not set by default; the other values below are the defaults:
 
 ```toml
 [database]
@@ -169,21 +169,21 @@ Command-line options take precedence over the file. An invalid file is an error,
 ## Architecture
 
 ```
-migration_guard/
+altermath/
 ├── action.yml             # GitHub Action
 ├── crates/
-│   ├── migration_guard/   # CLI binary
-│   ├── mg-core/           # Types, config, scoring
-│   ├── mg-parser/         # SQL parsing
-│   ├── mg-schema/         # Schema model & diff
-│   ├── mg-risk/           # Risk detection engine
-│   ├── mg-analysis/       # Rollback, zero-downtime
-│   ├── mg-advisor/        # Deployment recommendations
-│   ├── mg-engine/         # Analysis pipeline
-│   ├── mg-report/         # Export formats
-│   ├── mg-html/           # HTML reports
-│   ├── mg-theme/          # Color themes
-│   └── mg-terminal/       # TUI (ratatui)
+│   ├── altermath/              # CLI binary
+│   ├── altermath-core/         # Types, config, scoring
+│   ├── altermath-parser/       # SQL parsing
+│   ├── altermath-schema/       # Schema model & diff
+│   ├── altermath-risk/         # Risk detection engine
+│   ├── altermath-analysis/     # Rollback, zero-downtime
+│   ├── altermath-advisor/      # Deployment recommendations
+│   ├── altermath-engine/       # Analysis pipeline
+│   ├── altermath-report/       # Export formats
+│   ├── altermath-html/         # HTML reports
+│   ├── altermath-theme/        # Color themes
+│   └── altermath-terminal/     # TUI (ratatui)
 ├── fixtures/              # Test migrations
 └── docs/                  # Documentation
 ```

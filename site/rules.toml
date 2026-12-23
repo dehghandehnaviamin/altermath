@@ -1,4 +1,4 @@
-# Text and examples for the rule pages. build.py runs migration_guard on every
+# Text and examples for the rule pages. build.py runs altermath on every
 # example and stops when the result is not the one stated here.
 #
 # title        page title, as people search for it (at most 60 characters)

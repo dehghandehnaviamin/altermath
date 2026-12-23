@@ -1,6 +1,6 @@
 You are designing the core analysis engine for the Rust application:
 
-# migration_guard
+# Altermath
 
 The Engine is the heart of the project.
 

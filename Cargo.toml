@@ -1,27 +1,27 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/migration_guard",
-    "crates/mg-core",
-    "crates/mg-parser",
-    "crates/mg-schema",
-    "crates/mg-risk",
-    "crates/mg-analysis",
-    "crates/mg-advisor",
-    "crates/mg-engine",
-    "crates/mg-report",
-    "crates/mg-html",
-    "crates/mg-theme",
-    "crates/mg-terminal",
+    "crates/altermath",
+    "crates/altermath-core",
+    "crates/altermath-parser",
+    "crates/altermath-schema",
+    "crates/altermath-risk",
+    "crates/altermath-analysis",
+    "crates/altermath-advisor",
+    "crates/altermath-engine",
+    "crates/altermath-report",
+    "crates/altermath-html",
+    "crates/altermath-theme",
+    "crates/altermath-terminal",
 ]
-default-members = ["crates/migration_guard"]
+default-members = ["crates/altermath"]
 
 [workspace.package]
 version = "1.0.0-beta.4"
 edition = "2021"
 license = "MIT"
-authors = ["migration_guard contributors"]
-repository = "https://github.com/dehghandehnaviamin/migration_guard"
+authors = ["Altermath contributors"]
+repository = "https://github.com/dehghandehnaviamin/altermath"
 rust-version = "1.88"
 
 [workspace.dependencies]
@@ -39,17 +39,17 @@ crossterm = "0.28"
 indexmap = { version = "2", features = ["serde"] }
 
 # Internal crates. Their APIs may change in any release, hence the exact version.
-mg-core = { version = "=1.0.0-beta.4", path = "crates/mg-core" }
-mg-parser = { version = "=1.0.0-beta.4", path = "crates/mg-parser" }
-mg-schema = { version = "=1.0.0-beta.4", path = "crates/mg-schema" }
-mg-risk = { version = "=1.0.0-beta.4", path = "crates/mg-risk" }
-mg-analysis = { version = "=1.0.0-beta.4", path = "crates/mg-analysis" }
-mg-advisor = { version = "=1.0.0-beta.4", path = "crates/mg-advisor" }
-mg-engine = { version = "=1.0.0-beta.4", path = "crates/mg-engine" }
-mg-report = { version = "=1.0.0-beta.4", path = "crates/mg-report" }
-mg-html = { version = "=1.0.0-beta.4", path = "crates/mg-html" }
-mg-theme = { version = "=1.0.0-beta.4", path = "crates/mg-theme" }
-mg-terminal = { version = "=1.0.0-beta.4", path = "crates/mg-terminal" }
+altermath-core = { version = "=1.0.0-beta.4", path = "crates/altermath-core" }
+altermath-parser = { version = "=1.0.0-beta.4", path = "crates/altermath-parser" }
+altermath-schema = { version = "=1.0.0-beta.4", path = "crates/altermath-schema" }
+altermath-risk = { version = "=1.0.0-beta.4", path = "crates/altermath-risk" }
+altermath-analysis = { version = "=1.0.0-beta.4", path = "crates/altermath-analysis" }
+altermath-advisor = { version = "=1.0.0-beta.4", path = "crates/altermath-advisor" }
+altermath-engine = { version = "=1.0.0-beta.4", path = "crates/altermath-engine" }
+altermath-report = { version = "=1.0.0-beta.4", path = "crates/altermath-report" }
+altermath-html = { version = "=1.0.0-beta.4", path = "crates/altermath-html" }
+altermath-theme = { version = "=1.0.0-beta.4", path = "crates/altermath-theme" }
+altermath-terminal = { version = "=1.0.0-beta.4", path = "crates/altermath-terminal" }
 
 [profile.release]
 lto = true

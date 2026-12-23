@@ -1,0 +1,14 @@
+[package]
+name = "altermath-terminal"
+description = "Terminal UI (internal crate of altermath)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+altermath-core = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }

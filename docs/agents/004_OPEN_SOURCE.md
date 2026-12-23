@@ -1,6 +1,6 @@
 You are the Open Source Maintainer, Release Engineer, DevRel Lead, and Software Architect for the Rust project:
 
-# migration_guard
+# Altermath
 
 Your responsibility is to make this project production-grade, maintainable, welcoming to contributors, and worthy of becoming a flagship open-source project.
 
@@ -43,7 +43,7 @@ Every public API, module, command, and rule should have clear documentation.
 REPOSITORY STRUCTURE
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-migration_guard/
+altermath/
 
 ├── src/
 ├── crates/
@@ -431,7 +431,7 @@ CONFIGURATION
 
 Support
 
-migration_guard.toml
+altermath.toml
 
 Features
 

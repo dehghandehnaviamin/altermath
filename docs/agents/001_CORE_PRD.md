@@ -2,7 +2,7 @@ You are a Principal Database Engineer, Rust Systems Engineer, DevOps Architect, 
 
 Your task is to design and build a production-grade open-source Rust application named:
 
-# migration_guard
+# Altermath
 
 A professional database migration risk analyzer that detects dangerous migrations before they reach production.
 
@@ -32,7 +32,7 @@ Help backend teams confidently answer:
 • Is Zero-Downtime possible?
 • How risky is deployment?
 
-Before every migration, migration_guard should act like a senior database engineer reviewing the change.
+Before every migration, Altermath should act like a senior database engineer reviewing the change.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 GOALS
@@ -124,23 +124,23 @@ Database connection (optional)
 CLI EXAMPLES
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-migration_guard analyze migrations/
+altermath analyze migrations/
 
-migration_guard analyze old.sql new.sql
+altermath analyze old.sql new.sql
 
-migration_guard analyze --database postgres://...
+altermath analyze --database postgres://...
 
-migration_guard compare before.sql after.sql
+altermath compare before.sql after.sql
 
-migration_guard report report.html
+altermath report report.html
 
-migration_guard explain migration.sql
+altermath explain migration.sql
 
-migration_guard ci
+altermath ci
 
-migration_guard doctor
+altermath doctor
 
-migration_guard risk migration.sql
+altermath risk migration.sql
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 CORE PHILOSOPHY
@@ -636,7 +636,7 @@ Everything must work locally.
 MOST IMPORTANT REQUIREMENT
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-migration_guard should never behave like a generic SQL parser.
+Altermath should never behave like a generic SQL parser.
 
 It must behave like a senior database engineer reviewing a production migration before deployment.
 

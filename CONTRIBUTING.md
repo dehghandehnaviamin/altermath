@@ -1,13 +1,13 @@
-# Contributing to migration_guard
+# Contributing to Altermath
 
 Thank you for your interest in contributing! This project aims to be production-grade open source.
 
 ## Getting Started
 
 ```bash
-git clone https://github.com/dehghandehnaviamin/migration_guard.git
-cd migration_guard
-cargo install --path crates/migration_guard
+git clone https://github.com/dehghandehnaviamin/altermath.git
+cd altermath
+cargo install --path crates/altermath
 cargo test --workspace
 ```
 
@@ -32,15 +32,15 @@ cargo test --workspace
 
 ## Architecture
 
-The project is split into small crates, listed in the [README](README.md#architecture). `mg-core` holds the shared types, `mg-engine` runs the analysis, and `migration_guard` is the command line tool.
+The project is split into small crates, listed in the [README](README.md#architecture). `altermath-core` holds the shared types, `altermath-engine` runs the analysis, and `altermath` is the command line tool.
 
 `docs/agents/` holds the original design briefs. They include ideas that were never built, so rely on the code, [docs/rules.md](docs/rules.md) and [docs/output.md](docs/output.md) for the current behaviour.
 
 ## Adding a Rule
 
-1. Add its ID and summary to `crates/mg-core/src/rules.rs`
-2. Report it from `crates/mg-risk/src/rules.rs`, or from `fallback.rs` when the SQL parser does not support the statement
-3. Add statements that trigger it, and similar ones that must not, to `crates/mg-risk/tests/rules.rs`
+1. Add its ID and summary to `crates/altermath-core/src/rules.rs`
+2. Report it from `crates/altermath-risk/src/rules.rs`, or from `fallback.rs` when the SQL parser does not support the statement
+3. Add statements that trigger it, and similar ones that must not, to `crates/altermath-risk/tests/rules.rs`
 4. Describe it in `docs/rules.md`
 5. Add its page to `site/rules.toml`, with a risky example and a safer way
 
@@ -48,7 +48,7 @@ Tests fail when a rule is not tested or not documented, and the site is not buil
 
 ## The Website
 
-`site/build.py` builds it from `docs/rules.md` and `site/rules.toml`, and runs `migration_guard` on every example. It needs Python 3.11 or newer:
+`site/build.py` builds it from `docs/rules.md` and `site/rules.toml`, and runs `altermath` on every example. It needs Python 3.11 or newer:
 
 ```bash
 cargo build --release
@@ -58,7 +58,7 @@ python3 -m http.server --directory target/site
 
 ## Releasing
 
-1. Set the version in `Cargo.toml`, both for the workspace and the `mg-*` dependencies, then run `cargo update --workspace`
+1. Set the version in `Cargo.toml`, both for the workspace and the `altermath-*` dependencies, then run `cargo update --workspace`
 2. Update `CHANGELOG.md`, and the versions in `README.md`
 3. Merge to `main` and wait for CI, then push the tag, for example `git tag v1.0.0 && git push origin v1.0.0`
 4. Test a binary from the draft release that the workflow creates, then publish the draft
@@ -76,7 +76,7 @@ Use clear, descriptive commit messages:
 
 Use GitHub Issues with the appropriate template. Include:
 
-- migration_guard version
+- Altermath version
 - Database dialect
 - SQL that reproduces the issue
 - Expected vs actual behavior

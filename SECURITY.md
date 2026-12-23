@@ -9,7 +9,7 @@
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/dehghandehnaviamin/migration_guard/security/advisories/new).
+Please report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/dehghandehnaviamin/altermath/security/advisories/new).
 
 Do not open public issues for security vulnerabilities.
 

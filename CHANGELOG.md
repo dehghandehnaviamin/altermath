@@ -1,8 +1,14 @@
 # Changelog
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). [docs/output.md](docs/output.md) describes what is covered by it. The `mg-*` crates are internal and are not covered.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). [docs/output.md](docs/output.md) describes what is covered by it. The `altermath-*` crates are internal and are not covered.
 
 ## [Unreleased]
+
+### Changed
+
+- **The project is now called Altermath.** It was migration_guard until 1.0.0-beta.4. Replace the name of the command, the action, the pre-commit hook and the downloaded files. GitHub does not redirect actions of renamed repositories, so workflows need `dehghandehnaviamin/altermath`.
+- The configuration file is `altermath.toml`. `migration_guard.toml` is still read when there is no such file.
+- SARIF names the tool `Altermath`, so findings under code scanning are opened anew.
 
 ## [1.0.0-beta.4]
 
@@ -92,9 +98,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 First version, not published.
 
-[Unreleased]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.4...HEAD
-[1.0.0-beta.4]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.3...v1.0.0-beta.4
-[1.0.0-beta.3]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.2...v1.0.0-beta.3
-[1.0.0-beta.2]: https://github.com/dehghandehnaviamin/migration_guard/compare/v1.0.0-beta.1...v1.0.0-beta.2
-[1.0.0-beta.1]: https://github.com/dehghandehnaviamin/migration_guard/releases/tag/v1.0.0-beta.1
-[0.1.0]: https://github.com/dehghandehnaviamin/migration_guard/commits/main
+[Unreleased]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.4...HEAD
+[1.0.0-beta.4]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.3...v1.0.0-beta.4
+[1.0.0-beta.3]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.2...v1.0.0-beta.3
+[1.0.0-beta.2]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.1...v1.0.0-beta.2
+[1.0.0-beta.1]: https://github.com/dehghandehnaviamin/altermath/releases/tag/v1.0.0-beta.1
+[0.1.0]: https://github.com/dehghandehnaviamin/altermath/commits/main
