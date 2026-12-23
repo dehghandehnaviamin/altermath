@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 REPO = "https://github.com/dehghandehnaviamin/altermath"
-BASE = "https://dehghandehnaviamin.github.io/altermath/"
+BASE = "https://altermath.bitcave.cloud/"
 
 GROUPS = {
     "data": ("Data loss", "Rows are deleted or overwritten, and only a backup brings them back."),
