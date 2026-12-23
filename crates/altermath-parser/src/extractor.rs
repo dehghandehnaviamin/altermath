@@ -1,9 +1,11 @@
 use altermath_core::DatabaseKind;
 use sqlparser::ast::Statement;
 
+use crate::blocks;
 use crate::dialect::parse_sql;
+use crate::ignore::Ignore;
 use crate::prepared;
-use crate::splitter::{split_sql_statements, RawStatement};
+use crate::splitter::{split, FileIgnores, RawStatement};
 use crate::words::{scan_words, Literals};
 
 /// One migration statement.
@@ -21,6 +23,13 @@ pub struct ParsedStatement {
     pub not_valid: bool,
     /// Only run under a condition that the migration checks itself.
     pub conditional: bool,
+    /// Line of the `DO` block or call that runs the statement, together with
+    /// others in one transaction.
+    pub block: Option<usize>,
+    /// The migration tool runs the file in a transaction of its own.
+    pub in_tool_transaction: bool,
+    /// Rules that comments turn off for this statement.
+    pub ignores: Vec<Ignore>,
     pub file: Option<String>,
     pub line: Option<usize>,
 }
@@ -45,14 +54,7 @@ fn add_missing_sql(content: &str, statements: &mut Vec<RawStatement>) {
             before.line + before.sql.matches('\n').count() >= line
         };
         if !inside {
-            statements.insert(
-                at,
-                RawStatement {
-                    sql: sql.to_string(),
-                    line,
-                    conditional: false,
-                },
-            );
+            statements.insert(at, RawStatement::new(sql, line));
         }
     }
 }
@@ -60,7 +62,13 @@ fn add_missing_sql(content: &str, statements: &mut Vec<RawStatement>) {
 /// Splits and parses `content`. Statements the parser rejects are kept with
 /// their text, so the caller can still judge them.
 pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatement> {
-    let mut raw = split_sql_statements(content, kind);
+    extract(content, kind).0
+}
+
+/// Also returns what comments ignore outside of the statements.
+pub(crate) fn extract(content: &str, kind: DatabaseKind) -> (Vec<ParsedStatement>, FileIgnores) {
+    let (raw, ignores) = split(content, kind, 1, true);
+    let mut raw = blocks::expand(raw, kind);
     if is_mysql(kind) {
         raw = prepared::expand(raw);
     }
@@ -72,7 +80,7 @@ pub fn extract_statements(content: &str, kind: DatabaseKind) -> Vec<ParsedStatem
     for (index, statement) in statements.iter_mut().enumerate() {
         statement.index = index;
     }
-    statements
+    (statements, ignores)
 }
 
 fn is_mysql(kind: DatabaseKind) -> bool {
@@ -81,7 +89,11 @@ fn is_mysql(kind: DatabaseKind) -> bool {
 
 fn parse_raw(raw: RawStatement, kind: DatabaseKind) -> Vec<ParsedStatement> {
     let RawStatement {
-        line, conditional, ..
+        line,
+        conditional,
+        block,
+        ref ignores,
+        ..
     } = raw;
     let build = |sql: String, outcome: Outcome| ParsedStatement {
         index: 0,
@@ -90,6 +102,9 @@ fn parse_raw(raw: RawStatement, kind: DatabaseKind) -> Vec<ParsedStatement> {
         parse_error: outcome.error,
         not_valid: outcome.not_valid,
         conditional,
+        block,
+        in_tool_transaction: false,
+        ignores: ignores.clone(),
         file: None,
         line: Some(line),
     };
@@ -108,7 +123,7 @@ fn parse_raw(raw: RawStatement, kind: DatabaseKind) -> Vec<ParsedStatement> {
                 .collect();
         }
     }
-    vec![build(raw.sql, outcome)]
+    vec![build(raw.sql.clone(), outcome)]
 }
 
 struct Outcome {
@@ -124,8 +139,9 @@ fn parse_one(sql: &str, kind: DatabaseKind) -> Outcome {
             return Outcome {
                 statement: Some(statement),
                 error: None,
-                not_valid: false,
-            }
+                // NOT ENFORCED is all the parser knows of this.
+                not_valid: !is_mysql(kind) && strip_not_valid(sql).is_some(),
+            };
         }
         Ok(None) => "empty statement".to_string(),
         Err(e) => e.to_string(),
@@ -135,13 +151,13 @@ fn parse_one(sql: &str, kind: DatabaseKind) -> Outcome {
     let simplified = if is_mysql(kind) {
         simplify_mysql(sql)
     } else {
-        None
+        simplify_postgres(sql)
     };
     if let Some(Ok(Some(statement))) = simplified.as_deref().map(parse) {
         return Outcome {
             statement: Some(statement),
             error: None,
-            not_valid: false,
+            not_valid: !is_mysql(kind) && strip_not_valid(sql).is_some(),
         };
     }
     let mut rest = simplified.as_deref().unwrap_or(sql);
@@ -169,6 +185,46 @@ fn parse_one(sql: &str, kind: DatabaseKind) -> Outcome {
         error: Some(error),
         not_valid,
     }
+}
+
+/// Rewrites PostgreSQL syntax the parser does not know to a form it does.
+/// Returns `None` if there is nothing to rewrite.
+fn simplify_postgres(sql: &str) -> Option<String> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, text: &str| {
+        words
+            .get(i)
+            .is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+    };
+    let table = is(1, "TABLE") || is(2, "TABLE");
+    if !table || !(is(0, "CREATE") || is(0, "ALTER")) {
+        return None;
+    }
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    if is(0, "CREATE") && is(1, "UNLOGGED") {
+        edits.push((words[1].start, words[1].end, ""));
+    }
+    for i in 2..words.len() {
+        let opens = sql[words[i].end..].trim_start().starts_with('(');
+        // FOREIGN KEY (b_id) REFERENCES b, which means its primary key
+        if is(i - 1, "REFERENCES") && !opens {
+            let key = (2..i).rev().find(|&at| is(at, "FOREIGN") || is(at, "ADD"));
+            if key.is_some_and(|at| is(at, "FOREIGN")) {
+                edits.push((words[i].end, words[i].end, " (id)"));
+            }
+        }
+        // PRIMARY KEY (a) INCLUDE (b)
+        if is(i, "INCLUDE") && opens && sql[..words[i].start].trim_end().ends_with(')') {
+            let last = words[i + 1..]
+                .iter()
+                .take_while(|w| w.depth > words[i].depth);
+            let from = last.last().map_or(words[i].end, |w| w.end);
+            if let Some(length) = sql[from..].find(')') {
+                edits.push((words[i].start, from + length + 1, ""));
+            }
+        }
+    }
+    apply_edits(sql, edits)
 }
 
 /// Rewrites MySQL and MariaDB syntax the parser does not know to a form it
@@ -236,6 +292,11 @@ fn simplify_mysql(sql: &str) -> Option<String> {
         }
     }
 
+    apply_edits(sql, edits)
+}
+
+/// Replaces byte ranges, given in order. Returns `None` if there are none.
+fn apply_edits(sql: &str, edits: Vec<(usize, usize, &str)>) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
@@ -250,14 +311,16 @@ fn simplify_mysql(sql: &str) -> Option<String> {
     Some(simplified)
 }
 
-/// Removes a trailing `NOT VALID`.
+/// Removes a trailing `NOT VALID`, or `NOT ENFORCED` of PostgreSQL 18.
 fn strip_not_valid(sql: &str) -> Option<&str> {
     let words = scan_words(sql, Literals::Skip);
     let [.., not, valid] = words.as_slice() else {
         return None;
     };
     (not.text.eq_ignore_ascii_case("NOT")
-        && valid.text.eq_ignore_ascii_case("VALID")
+        && ["VALID", "ENFORCED"]
+            .iter()
+            .any(|w| valid.text.eq_ignore_ascii_case(w))
         && valid.end == sql.trim_end().len())
     .then(|| sql[..not.start].trim_end())
 }
@@ -362,10 +425,8 @@ mod tests {
 
     #[test]
     fn keeps_statements_the_parser_rejects() {
-        let statements = extract_statements(
-            "DO $$ BEGIN PERFORM 1; END $$; DROP TABLE a;",
-            DatabaseKind::PostgreSQL,
-        );
+        let statements =
+            extract_statements("ALTR TABLE a; DROP TABLE a;", DatabaseKind::PostgreSQL);
         assert_eq!(statements.len(), 2);
         assert!(statements[0].statement.is_none());
         assert!(statements[0].parse_error.is_some());
@@ -381,6 +442,22 @@ mod tests {
         );
         assert!(statements[0].statement.is_some());
         assert!(statements[0].not_valid);
+    }
+
+    #[test]
+    fn understands_postgres_variants() {
+        for sql in [
+            "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b_id) REFERENCES b ON DELETE CASCADE",
+            "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b_id) REFERENCES s.b",
+            "CREATE TABLE a (b_id INT, c INT REFERENCES c, FOREIGN KEY (b_id) REFERENCES b)",
+            "CREATE TABLE a (x INT, y INT, PRIMARY KEY (x) INCLUDE (y), CHECK (x > 0))",
+            "CREATE UNLOGGED TABLE a (x INT)",
+        ] {
+            let statements = extract_statements(sql, DatabaseKind::PostgreSQL);
+            assert_eq!(statements.len(), 1, "{sql}");
+            assert!(statements[0].statement.is_some(), "{sql}");
+            assert_eq!(statements[0].sql, sql);
+        }
     }
 
     #[test]

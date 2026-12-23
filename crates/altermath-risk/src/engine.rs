@@ -1,12 +1,14 @@
-use altermath_core::{DatabaseKind, Finding, RulesConfig};
+use altermath_core::{DatabaseKind, Finding, RiskCategory, RulesConfig};
 use altermath_parser::words::{contains_phrase, scan_words, Literals};
 use altermath_parser::ParsedStatement;
+use altermath_schema::{table_key, Schema};
 use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
 
+use crate::foreign_keys;
 use crate::online;
 use crate::outline::Outline;
 use crate::rules::{self, object_name};
-use crate::scope::{FileState, Scope};
+use crate::scope::{without_public, FileState, Scope, Setting};
 use crate::session::{setting, transaction_change, Session};
 
 /// Applies every rule to a list of statements.
@@ -23,56 +25,133 @@ impl RiskEngine {
     /// Files are judged independently: a table created by one migration is in
     /// use by the time the next one runs.
     pub fn analyze_statements(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
+        self.analyze_after(&mut Schema::default(), statements)
+    }
+
+    /// `known` is what the tables look like before the statements run. It is
+    /// kept up to date with them.
+    pub fn analyze_after(
+        &self,
+        known: &mut Schema,
+        statements: &[ParsedStatement],
+    ) -> Vec<Finding> {
         let mut findings = Vec::new();
         let mut rest = statements;
         while let Some(first) = rest.first() {
             let len = rest.iter().take_while(|s| s.file == first.file).count();
             let (file, others) = rest.split_at(len);
-            findings.extend(self.analyze_file(file));
+            findings.extend(self.analyze_file(file, known));
             rest = others;
         }
         findings
     }
 
-    fn analyze_file(&self, statements: &[ParsedStatement]) -> Vec<Finding> {
+    fn analyze_file(&self, statements: &[ParsedStatement], known: &mut Schema) -> Vec<Finding> {
         let mut state = FileState {
             outline: Outline::of(statements),
             ..FileState::default()
         };
+        let postgres = matches!(
+            self.database,
+            DatabaseKind::PostgreSQL | DatabaseKind::Generic
+        );
+        // MySQL commits on every change of the schema anyway.
+        state.tool_transaction =
+            postgres && statements.first().is_some_and(|s| s.in_tool_transaction);
+        state.in_transaction = state.tool_transaction;
         let mut session = Session::default();
         let mut findings = Vec::new();
+        let mut keys = Vec::new();
         for (position, parsed) in statements.iter().enumerate() {
             state.position = position;
+            // A block runs in a transaction even if none is open.
+            let opened = postgres && parsed.block.is_some() && !state.in_transaction;
+            state.in_transaction |= opened;
             let scope = Scope {
                 database: self.database,
                 config: &self.config,
                 file: &state,
+                known,
             };
             let mut found = online::apply(&scope, parsed, rules::analyze(&scope, parsed));
+            found.retain(|finding| !is_harmless_if_new(&state, finding));
             found.extend(session.check(&scope, parsed));
-            for mut finding in found {
-                finding.database = self.database;
-                finding.sql_statement = parsed.sql.clone();
-                finding.migration_step = parsed.index;
-                finding.file = parsed.file.clone();
-                finding.line = parsed.line;
-                findings.push(finding);
+            findings.extend(found.into_iter().map(|f| self.locate(f, parsed)));
+            keys.extend(
+                foreign_keys::added(parsed)
+                    .into_iter()
+                    .map(|key| (position, key)),
+            );
+            update_state(&mut state, known, parsed);
+            known.replay(parsed);
+            let next = statements.get(position + 1);
+            if opened && next.is_none_or(|next| next.block != parsed.block) {
+                session.end_transaction(position + 1);
             }
-            update_state(&mut state, parsed);
+            state.in_transaction &= !opened;
+        }
+        // The index may follow at the end of the file. MySQL adds one itself.
+        keys.retain(|(_, key)| postgres && key.lacks_index(known));
+        if !keys.is_empty() {
+            let scope = Scope {
+                database: self.database,
+                config: &self.config,
+                file: &state,
+                known,
+            };
+            for (position, key) in keys {
+                findings.push(self.locate(key.finding(&scope), &statements[position]));
+            }
+            findings.sort_by_key(|finding| finding.migration_step);
         }
         findings
     }
+
+    /// Says which statement a finding is about.
+    fn locate(&self, mut finding: Finding, parsed: &ParsedStatement) -> Finding {
+        finding.database = self.database;
+        finding.sql_statement = parsed.sql.clone();
+        finding.migration_step = parsed.index;
+        finding.file = parsed.file.clone();
+        finding.line = parsed.line;
+        finding
+    }
 }
 
-fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
+/// Whether a finding is only about the time a table is locked or the rows in
+/// it, and this file most likely creates the table.
+fn is_harmless_if_new(state: &FileState, finding: &Finding) -> bool {
+    use RiskCategory::{Downtime, Integrity, Locking, Performance};
+
+    let mut tables = finding
+        .affected_objects
+        .iter()
+        .filter_map(|object| object.strip_prefix("table:"))
+        .peekable();
+    matches!(
+        finding.category,
+        Downtime | Integrity | Locking | Performance
+    ) && tables.peek().is_some()
+        && tables.all(|table| state.is_probably_new(table))
+}
+
+fn update_state(state: &mut FileState, known: &Schema, parsed: &ParsedStatement) {
     state.filled.extend(rules::columns_with_default(parsed));
 
     let words = scan_words(&parsed.sql, Literals::Skip);
     let upper: Vec<String> = words.iter().map(|w| w.text.to_uppercase()).collect();
+    if let Some(Statement::CreateTable(table)) = &parsed.statement {
+        if !known.tables.contains_key(&table_key(&table.name)) {
+            let name = object_name(&table.name);
+            state
+                .probably_created
+                .insert(without_public(&name).to_string());
+        }
+    }
     // What only happens under a condition is not certain to have happened.
     if !parsed.conditional {
         if let Some(table) = created_table(state, parsed) {
-            state.created.insert(table);
+            state.created.insert(without_public(&table).to_string());
         }
         state.gone.extend(removed_tables(parsed));
         if !contains_phrase(&upper, &["IF", "NOT", "EXISTS"]) {
@@ -82,12 +161,19 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
     }
     if let Some(open) = transaction_change(&upper) {
         state.in_transaction = open;
+        if state.utc == Some(Setting::Transaction) {
+            state.utc = None;
+        }
     }
     rules::note_constraints(state, parsed);
-    if let Some(value) = setting(&parsed.sql, "foreign_key_checks") {
-        state.foreign_keys_off = ["0", "OFF", "FALSE"].contains(&value.as_str());
+    let first = upper.first().map(String::as_str);
+    if matches!(first, Some("SET" | "SELECT" | "RESET" | "DISCARD")) {
+        note_time_zone(state, &parsed.sql, &upper);
+        if let Some(value) = setting(&parsed.sql, "foreign_key_checks") {
+            state.foreign_keys_off = ["0", "OFF", "FALSE"].contains(&value.as_str());
+        }
     }
-    match upper.first().map(String::as_str) {
+    match first {
         Some("CREATE") => {
             // CREATE TYPE name, CREATE VIEW name and so on, but not the
             // forms that may leave an existing object in place.
@@ -95,7 +181,8 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
             if ["TYPE", "VIEW", "SEQUENCE", "DOMAIN"].contains(&kind)
                 && !contains_phrase(&upper, &["IF", "NOT", "EXISTS"])
             {
-                state.created.extend(words.get(2).map(|w| w.text.clone()));
+                let name = words.get(2).map(|w| without_public(&w.text).to_string());
+                state.created.extend(name);
             }
         }
         Some("CALL") => {
@@ -117,6 +204,31 @@ fn update_state(state: &mut FileState, parsed: &ParsedStatement) {
             state.dropped_indexes.extend(names.map(str::to_string));
         }
         _ => {}
+    }
+}
+
+/// `SET timezone = 'UTC'`, `SET LOCAL TIME ZONE 'UTC'` and `RESET timezone`.
+fn note_time_zone(state: &mut FileState, sql: &str, upper: &[String]) {
+    let is = |i: usize, options: &[&str]| {
+        let word = upper.get(i);
+        word.is_some_and(|w| options.contains(&w.as_str()))
+    };
+    if is(0, &["RESET", "DISCARD"]) && is(1, &["TIMEZONE", "TIME", "ALL"]) {
+        state.utc = None;
+        return;
+    }
+    let value = setting(sql, "timezone").or_else(|| {
+        let named = contains_phrase(upper, &["TIME", "ZONE"]);
+        named.then(|| setting(sql, "zone")).flatten()
+    });
+    if let Some(value) = value {
+        // Of Etc/UTC, only the first part is a word of its own.
+        let utc = ["UTC", "GMT", "ETC", "ZULU", "0"].contains(&value.as_str());
+        state.utc = utc.then_some(if is(1, &["LOCAL"]) {
+            Setting::Transaction
+        } else {
+            Setting::Session
+        });
     }
 }
 

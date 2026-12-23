@@ -55,7 +55,7 @@ The first row that applies counts.
 | `deployment_recommendation`, `deployment_reasoning` | See above |
 | `zero_downtime` | Compatibility flags, `violations` and `suggestions` |
 | `rollback` | `difficulty`, `rollback_sql` in the order to run it, and `warnings` for what needs manual work |
-| `statistics` | Counts by severity and by kind of object |
+| `statistics` | Counts by severity and by kind of object. `ignored_count` is the number of findings that a comment in the SQL hides |
 
 Fields of a finding that are useful to scripts:
 
@@ -64,7 +64,7 @@ Fields of a finding that are useful to scripts:
 | `id` | Fingerprint. Stays the same between runs, also when lines move |
 | `rule_id` | One of the [rules](rules.md) |
 | `severity` | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` or `INFO` |
-| `category` | `BREAKING`, `DATA_LOSS`, `DOWNTIME`, `PERFORMANCE`, `COMPATIBILITY`, `INTEGRITY`, `LOCKING` or `INFORMATION` |
+| `category` | `BREAKING`, `DATA_LOSS`, `DOWNTIME`, `PERFORMANCE`, `COMPATIBILITY`, `INTEGRITY`, `LOCKING`, `SECURITY` or `INFORMATION` |
 | `file`, `line` | Start of the statement, or `null` |
 | `sql_statement`, `migration_step` | The statement and its index in `migration_steps` |
 | `rollback_difficulty` | `AUTOMATIC`, `MANUAL`, `PARTIAL` or `IMPOSSIBLE` |

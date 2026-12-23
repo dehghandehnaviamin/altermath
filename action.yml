@@ -8,6 +8,12 @@ inputs:
   paths:
     description: SQL files or directories to check, one per line
     required: true
+  files:
+    description: >-
+      "new" checks the migrations that the pull request or push adds, and reads the older ones to
+      learn what the tables look like. "all" checks every file. Events other than pull requests and
+      pushes always check every file
+    default: new
   dialect:
     description: postgresql, mysql, mariadb, sqlite or generic. Defaults to the configuration file
     default: ""
@@ -73,6 +79,16 @@ runs:
     - name: Check migrations
       shell: bash
       env:
+        FILES: ${{ inputs.files }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        BEFORE_SHA: ${{ github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        ACTION_PATH: ${{ github.action_path }}
+        # In a container, the checkout can belong to another user.
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
         PATHS: ${{ inputs.paths }}
         DIALECT: ${{ inputs.dialect }}
         FAIL_ON: ${{ inputs.fail-on }}
@@ -80,12 +96,28 @@ runs:
         SARIF_FILE: ${{ inputs.sarif-file }}
         BIN_DIR: ${{ runner.temp }}/altermath
       run: |
+        set -euo pipefail
+        case "$FILES" in
+          new)
+            if ! base=$("$ACTION_PATH/action/base.sh"); then
+              echo "::error::cannot find out which migrations are new. Check out the repository" \
+                "with actions/checkout first and keep its credentials, or use files: all"
+              exit 2
+            fi
+            if [ -z "$base" ]; then
+              echo "There is nothing to compare with, so every migration is checked"
+            fi
+            ;;
+          all) base= ;;
+          *) echo "::error::files has to be new or all, not $FILES"; exit 2 ;;
+        esac
         args=()
         if [ -n "$DIALECT" ]; then args+=(--dialect "$DIALECT"); fi
         if [ -n "$CONFIG" ]; then args+=(--config "$CONFIG"); fi
         args+=(ci)
         if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
         if [ -n "$SARIF_FILE" ]; then args+=(--sarif "$SARIF_FILE"); fi
+        if [ -n "$base" ]; then args+=("--since=$base"); fi
         args+=(--)
         while IFS= read -r path; do
           if [ -n "$path" ]; then args+=("$path"); fi

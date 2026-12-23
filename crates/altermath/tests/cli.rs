@@ -12,7 +12,9 @@ fn workdir(test: &str) -> PathBuf {
 }
 
 fn write(dir: &Path, name: &str, content: &str) {
-    std::fs::write(dir.join(name), content).unwrap();
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
@@ -445,11 +447,7 @@ fn compare_counts_each_finding_once() {
 #[test]
 fn a_statement_that_cannot_be_parsed_does_not_hide_the_others() {
     let dir = workdir("unparsed");
-    write(
-        &dir,
-        "m.sql",
-        "DO $$ BEGIN PERFORM 1; END $$;\n\nDROP TABLE users;",
-    );
+    write(&dir, "m.sql", "ALTR TABLE users;\n\nDROP TABLE users;");
 
     let report = json(&dir, &["analyze", "m.sql", "--format", "json"]);
 
@@ -580,6 +578,132 @@ fn json_report_can_be_rendered_in_every_format() {
     let output = run(&dir, &["report", "old.json"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("unsupported schema_version"));
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "git {args:?}: {}", stderr(&status));
+}
+
+#[test]
+fn since_checks_only_new_migrations() {
+    let dir = workdir("since");
+    git(&dir, &["init", "-q"]);
+    write(
+        &dir,
+        "db/1.sql",
+        "CREATE TABLE a (x VARCHAR(20)); DROP TABLE b;",
+    );
+    write(&dir, "db/2.sql", "DROP TABLE c;");
+    write(&dir, "db/2.down.sql", "DROP TABLE a;");
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+
+    let ci = |args: &[&str]| run(&dir, &[&["ci", "--since", "HEAD"], args].concat());
+    let output = ci(&["db", "--sarif", "out.sarif"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("No new migrations since HEAD"));
+    assert!(dir.join("out.sarif").exists());
+
+    // Old files tell the type, a moved one is not new, and git does not have
+    // to know a file yet.
+    git(&dir, &["mv", "db/2.sql", "db/3.sql"]);
+    write(&dir, "db/10.sql", "ALTER TABLE a ALTER COLUMN x TYPE TEXT;");
+    write(&dir, "db/سلام 4.sql", "SELECT 1;");
+    write(&dir, "db/10.down.sql", "DROP TABLE a;");
+    let output = ci(&["db"]);
+    let text = stdout(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("alter-column-type"), "{text}");
+    assert!(text.contains("10.sql: ") && text.contains("سلام 4.sql: "));
+    assert!(!text.contains("3.sql"), "{text}");
+    assert!(stderr(&output).contains("1 file(s) that undo a migration"));
+
+    // New files run one after the other.
+    write(
+        &dir,
+        "db/11.sql",
+        "ALTER TABLE a ALTER COLUMN x TYPE VARCHAR(9);",
+    );
+    let output = ci(&["db"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("11.sql"), "{}", stderr(&output));
+
+    write(&dir, "db/1.sql", "SELECT 2;");
+    assert!(stderr(&ci(&["db"])).contains("1 migration(s) from before HEAD were changed"));
+
+    // From a directory below the root
+    let sub = dir.join("db");
+    let output = run(&sub, &["ci", "--since", "HEAD", "."]);
+    assert_eq!(output.status.code(), Some(1));
+
+    for args in [
+        ["ci", "--since", "HEAD", "typo"],
+        ["ci", "--since", "no-commit", "db"],
+        ["ci", "--since", "--output=x", "db"],
+    ] {
+        assert_eq!(run(&dir, &args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn history_tells_what_tables_look_like() {
+    let dir = workdir("history");
+    write(&dir, "db/1.sql", "CREATE TABLE a (x VARCHAR(20));");
+    write(&dir, "db/2.sql", "ALTER TABLE a ALTER COLUMN x TYPE TEXT;");
+    let code = |args: &[&str]| run(&dir, args).status.code();
+    assert_eq!(code(&["ci", "db/2.sql"]), Some(1));
+    assert_eq!(code(&["ci", "--history", "db", "db/2.sql"]), Some(0));
+    assert_eq!(code(&["ci", "db"]), Some(0));
+}
+
+#[test]
+fn comments_ignore_findings() {
+    let dir = workdir("ignore");
+    write(
+        &dir,
+        "1.sql",
+        "-- altermath:ignore-file missing-lock-timeout, drop-without-if-exists\n\
+         -- altermath:ignore drop-table -- unused since May\n\
+         DROP TABLE a;\n\
+         DROP TABLE b; -- altermath:ignore drop-tabel\n\
+         DROP TABLE c; -- altermath:ignore drop-table, drop-column\n\
+         -- altermath:ignore\n",
+    );
+    let report = json(&dir, &["analyze", "--format", "json", "1.sql"]);
+    let found: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["rule_id"].as_str().unwrap(), f["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("drop-table", 4),
+            ("unused-ignore", 4),
+            ("unused-ignore", 5),
+            ("unused-ignore", 6)
+        ]
+    );
+    // Three DROPs without IF EXISTS, two tables and the timeout
+    assert_eq!(report["statistics"]["ignored_count"], 6);
+
+    // A rule that is off for all files needs no comment.
+    write(&dir, "2.sql", "SELECT 1; -- altermath:ignore drop-table");
+    write(&dir, "c.toml", "[rules]\nignore_rules = [\"drop-table\"]");
+    let args = ["analyze", "--format", "json", "2.sql"];
+    assert_eq!(rule_ids(&json(&dir, &args)), ["unused-ignore"]);
+    let with_config = [&["--config", "c.toml"], &args[..]].concat();
+    assert!(rule_ids(&json(&dir, &with_config)).is_empty());
+
+    let output = run(&dir, &["ci", "1.sql"]);
+    assert!(stdout(&output).contains("4 finding(s), 6 ignored by comments"));
 }
 
 #[test]

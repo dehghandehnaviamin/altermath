@@ -1,4 +1,4 @@
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 
 /// Tables, indexes and views, keyed by name.
 #[derive(Debug, Clone, Default)]
@@ -6,6 +6,12 @@ pub struct Schema {
     pub tables: IndexMap<String, Table>,
     pub indexes: IndexMap<String, IndexDef>,
     pub views: IndexMap<String, ViewDef>,
+    /// Tables with a policy for row level security.
+    pub policies: IndexSet<String>,
+    /// The statements that create functions, by name without schema.
+    pub functions: IndexMap<String, String>,
+    /// The statements that create domains, by name without schema.
+    pub domains: IndexMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,6 +35,8 @@ pub struct Constraint {
     pub columns: Vec<String>,
     /// Referenced table and columns, or the checked expression.
     pub details: String,
+    /// Checked for the rows that existed when it was added.
+    pub valid: bool,
 }
 
 impl Constraint {

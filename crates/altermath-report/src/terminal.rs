@@ -68,7 +68,12 @@ pub fn render_terminal(report: &AnalysisReport, style: TerminalStyle) -> String 
         return lines.join("\n");
     }
 
-    lines.push(bold(&format!("Findings ({})", report.findings.len())));
+    let ignored = match report.statistics.ignored_count {
+        0 => String::new(),
+        count => format!(", {count} ignored by comments"),
+    };
+    let count = report.findings.len();
+    lines.push(bold(&format!("Findings ({count}{ignored})")));
     lines.push(String::new());
     for finding in &report.findings {
         let severity = format!("▲ {}", finding.severity.as_str());

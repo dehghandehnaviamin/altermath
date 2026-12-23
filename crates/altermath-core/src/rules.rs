@@ -88,10 +88,23 @@ pub const RULES: &[RuleInfo] = &[
         "invalid-index-kept",
         "IF NOT EXISTS accepts the broken index of a failed build",
     ),
+    rule(
+        "timeout-cancels-build",
+        "A timeout can cancel a concurrent index build",
+    ),
+    rule(
+        "foreign-key-without-index",
+        "The columns of a foreign key have no index",
+    ),
+    rule("json-column", "A json column cannot be compared"),
     rule("table-rewrite", "The whole table is written again"),
     rule(
         "backfill-under-lock",
         "Rows are changed while the transaction still locks a table",
+    ),
+    rule(
+        "validate-under-lock",
+        "A constraint is validated while the transaction still locks the table",
     ),
     rule(
         "many-tables-locked",
@@ -114,6 +127,14 @@ pub const RULES: &[RuleInfo] = &[
         "Foreign keys or triggers are turned off",
     ),
     rule(
+        "row-security-off",
+        "Row level security is turned off for a table",
+    ),
+    rule(
+        "row-security-without-policy",
+        "Row level security hides every row until there is a policy",
+    ),
+    rule(
         "enum-value-in-transaction",
         "A new enum value is used before it is committed",
     ),
@@ -128,6 +149,10 @@ pub const RULES: &[RuleInfo] = &[
     rule(
         "unparsed-statement",
         "The statement could not be analyzed and needs a manual review",
+    ),
+    rule(
+        "unused-ignore",
+        "A comment that ignores a rule has no effect",
     ),
     rule("diff-table-added", "Schema diff: table added"),
     rule("diff-table-removed", "Schema diff: table removed"),

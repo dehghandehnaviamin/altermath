@@ -1,5 +1,6 @@
 //! Analysis pipeline orchestration.
 
-pub mod pipeline;
+pub mod ignores;
+mod pipeline;
 
 pub use pipeline::AnalysisPipeline;

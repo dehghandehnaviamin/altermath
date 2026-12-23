@@ -6,6 +6,7 @@ use altermath_core::DatabaseKind::{self, *};
 use altermath_core::{Finding, RulesConfig, Severity};
 use altermath_parser::MigrationInput;
 use altermath_risk::RiskEngine;
+use altermath_schema::Schema;
 
 fn analyze_with(config: RulesConfig, database: DatabaseKind, sql: &str) -> Vec<Finding> {
     let input = MigrationInput::from_sql(sql, database, "test.sql");
@@ -261,7 +262,104 @@ const POSTGRES: &[(&str, &[&str])] = &[
     ("ALTER TABLE a SET TABLESPACE fast", &["table-rewrite HIGH"]),
     ("ALTER TABLE a SET UNLOGGED", &["table-rewrite HIGH"]),
     ("ALTER TABLE a SET (fillfactor = 70)", &[]),
-    ("ALTER TABLE a ENABLE ROW LEVEL SECURITY", &[]),
+    (
+        "ALTER TABLE a ENABLE ROW LEVEL SECURITY",
+        &["row-security-without-policy MEDIUM"],
+    ),
+    (
+        "ALTER TABLE a ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON public.a USING (true)",
+        &[],
+    ),
+    (
+        "CREATE TABLE a (id INT); ALTER TABLE a ENABLE ROW LEVEL SECURITY",
+        &[],
+    ),
+    (
+        "ALTER TABLE a DISABLE ROW LEVEL SECURITY",
+        &["row-security-off HIGH"],
+    ),
+    (
+        "DROP POLICY p ON a; CREATE POLICY p ON a USING (x > 0)",
+        &[],
+    ),
+    (
+        "DROP POLICY p ON a; CREATE POLICY p ON b USING (x > 0)",
+        &["drop-object MEDIUM"],
+    ),
+    ("DROP POLICY p ON a; DROP TABLE a", &["drop-table CRITICAL"]),
+    (
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1'; DROP FUNCTION f()",
+        &[],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0) NOT VALID; \
+         ALTER TABLE a VALIDATE CONSTRAINT c; COMMIT",
+        &["validate-under-lock HIGH"],
+    ),
+    (
+        "ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0) NOT VALID; \
+         ALTER TABLE a VALIDATE CONSTRAINT c",
+        &[],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD CONSTRAINT c CHECK (x > 0) NOT VALID; COMMIT; \
+         BEGIN; ALTER TABLE a VALIDATE CONSTRAINT c; COMMIT",
+        &[],
+    ),
+    (
+        "SET statement_timeout = '5min'; CREATE INDEX CONCURRENTLY i ON a (x)",
+        &["timeout-cancels-build MEDIUM"],
+    ),
+    (
+        "SET lock_timeout = '5s'; CREATE INDEX CONCURRENTLY i ON a (x)",
+        &["timeout-cancels-build LOW"],
+    ),
+    (
+        "SET lock_timeout = '5s'; SET lock_timeout = 0; CREATE INDEX CONCURRENTLY i ON a (x)",
+        &[],
+    ),
+    (
+        "SET statement_timeout = '2h'; CREATE INDEX CONCURRENTLY i ON a (x)",
+        &[],
+    ),
+    (
+        "SET lock_timeout = '5s'; DROP INDEX CONCURRENTLY IF EXISTS i; \
+         CREATE INDEX CONCURRENTLY i ON a (x)",
+        &[],
+    ),
+    ("ALTER TABLE a ADD COLUMN x JSON", &["json-column LOW"]),
+    ("ALTER TABLE a ADD COLUMN x JSONB", &[]),
+    (
+        "DO $$ DECLARE q TEXT; BEGIN SELECT x INTO q FROM a; EXECUTE q; END $$",
+        &["unparsed-statement MEDIUM"],
+    ),
+    (
+        "DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT x FROM a LOOP EXECUTE r.x; END LOOP; END $$",
+        &["unparsed-statement MEDIUM"],
+    ),
+    ("PREPARE p AS SELECT 1; EXECUTE p", &[]),
+    (
+        "CREATE TABLE a (id INT PRIMARY KEY, b_id INT REFERENCES b (id) ON DELETE CASCADE)",
+        &["foreign-key-without-index LOW"],
+    ),
+    (
+        "CREATE TABLE a (id INT PRIMARY KEY, b_id INT REFERENCES b (id))",
+        &[],
+    ),
+    (
+        "CREATE TABLE a (id INT PRIMARY KEY, b_id INT REFERENCES b (id) ON DELETE CASCADE); \
+         CREATE INDEX i ON a (b_id)",
+        &[],
+    ),
+    (
+        "CREATE TABLE a (b_id INT REFERENCES b (id) ON DELETE CASCADE, c_id INT, PRIMARY KEY (b_id, c_id))",
+        &[],
+    ),
+    (
+        "CREATE TABLE a (id INT PRIMARY KEY, b_id INT REFERENCES b (id) ON DELETE CASCADE); \
+         CREATE INDEX i ON a (b_id) WHERE (b_id IS NOT NULL)",
+        &[],
+    ),
     ("ALTER TABLE a OWNER TO app", &[]),
     (
         "ALTER TABLE a ATTACH PARTITION p FOR VALUES FROM (1) TO (2)",
@@ -368,6 +466,74 @@ const POSTGRES: &[(&str, &[&str])] = &[
         &[],
     ),
     ("ALTER TYPE t RENAME VALUE 'x' TO 'y'", &["alter-type HIGH"]),
+    // The table or the constraint has a successor, or nothing is left to protect.
+    (
+        "ALTER TABLE a DROP CONSTRAINT f; ALTER TABLE a ADD CONSTRAINT f CHECK (x > 0) NOT VALID",
+        &[],
+    ),
+    (
+        "ALTER TABLE a DROP CONSTRAINT f, ADD CONSTRAINT f CHECK (x > 0) NOT VALID",
+        &[],
+    ),
+    (
+        "ALTER TABLE a DROP CONSTRAINT f; DROP TABLE a",
+        &["drop-table CRITICAL"],
+    ),
+    (
+        "ALTER TABLE a ADD CONSTRAINT g CHECK (x > 0) NOT VALID; ALTER TABLE a DROP CONSTRAINT f",
+        &["drop-constraint MEDIUM"],
+    ),
+    // Prisma replaces a type to remove values.
+    (
+        "CREATE TYPE t_new AS ENUM ('x'); ALTER TYPE s.t RENAME TO t_old; \
+         ALTER TYPE t_new RENAME TO t; DROP TYPE s.t_old",
+        &[],
+    ),
+    (
+        "ALTER TYPE t RENAME TO t_old; CREATE TYPE t AS ENUM ('x'); DROP TYPE t_old",
+        &[],
+    ),
+    (
+        "ALTER TYPE t RENAME TO t_old; DROP TYPE t_old",
+        &["alter-type HIGH", "drop-object MEDIUM"],
+    ),
+    // WITH in front of a change
+    (
+        "WITH b AS (SELECT id FROM c WHERE x = 1) DELETE FROM a WHERE id IN (SELECT id FROM b)",
+        &[],
+    ),
+    (
+        "WITH b AS (SELECT id FROM c WHERE x = 1) DELETE FROM a",
+        &["delete-without-where CRITICAL"],
+    ),
+    (
+        "WITH b AS (DELETE FROM a RETURNING *) INSERT INTO c SELECT * FROM b",
+        &["delete-without-where CRITICAL"],
+    ),
+    (
+        "WITH b AS MATERIALIZED (SELECT 1) UPDATE a SET x = (SELECT y FROM c WHERE z = 1)",
+        &["update-without-where HIGH"],
+    ),
+    (
+        "BEGIN; ALTER TABLE a ADD x INT; WITH b AS (SELECT 1) UPDATE a SET y = 1 WHERE z = 2",
+        &["backfill-under-lock MEDIUM"],
+    ),
+    (
+        "ALTER TABLE a ALTER CONSTRAINT f DEFERRABLE INITIALLY DEFERRED",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ALTER CONSTRAINT f ENFORCED",
+        &["unparsed-statement MEDIUM"],
+    ),
+    (
+        "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b_id) REFERENCES b NOT ENFORCED",
+        &[],
+    ),
+    (
+        "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b_id) REFERENCES b",
+        &["add-foreign-key HIGH"],
+    ),
     // Harmless
     ("CREATE TABLE a (id INT PRIMARY KEY)", &[]),
     ("CREATE EXTENSION IF NOT EXISTS pgcrypto", &[]),
@@ -383,14 +549,38 @@ const POSTGRES: &[(&str, &[&str])] = &[
          $$ BEGIN DELETE FROM a; RETURN NEW; END $$",
         &[],
     ),
-    // Not understood
-    (
-        "DO $$ BEGIN PERFORM 1; END $$",
-        &["unparsed-statement MEDIUM"],
-    ),
+    // Blocks
+    ("DO $$ BEGIN PERFORM 1; END $$", &[]),
     (
         "DO $$ BEGIN EXECUTE 'DROP TABLE a'; END $$",
+        &["drop-table CRITICAL"],
+    ),
+    (
+        "DO $$ BEGIN IF x THEN CREATE TABLE a (x INT); END IF; END $$; CREATE INDEX i ON a (x)",
+        &[],
+    ),
+    // A block is a transaction of its own.
+    (
+        "DO $$ BEGIN CREATE INDEX CONCURRENTLY i ON a (x); END $$; \
+         CREATE INDEX CONCURRENTLY i ON a (x)",
+        &["concurrently-in-transaction HIGH"],
+    ),
+    (
+        "DO $$ BEGIN ALTER TABLE a ADD x INT; UPDATE a SET y = 1 WHERE z = 1; END $$",
+        &["backfill-under-lock MEDIUM"],
+    ),
+    (
+        "DO $$ BEGIN ALTER TABLE a ADD x INT; END $$; UPDATE a SET y = 1 WHERE z = 1",
+        &[],
+    ),
+    // Not understood
+    (
+        "DO $$ BEGIN EXECUTE 'DROP TABLE ' || f(x); END $$",
         &["unparsed-statement HIGH"],
+    ),
+    (
+        "DO $$ BEGIN PERFORM 1; END $$ LANGUAGE plpython3u",
+        &["unparsed-statement MEDIUM"],
     ),
     ("ALTR TABLE a", &["unparsed-statement MEDIUM"]),
     (
@@ -626,7 +816,7 @@ const MYSQL: &[(&str, &[&str])] = &[
         "DROP PROCEDURE IF EXISTS p; \
          CREATE PROCEDURE p() BEGIN DELETE FROM a; END; \
          CALL p(); CALL p(); DROP PROCEDURE p",
-        &["unparsed-statement HIGH"],
+        &["delete-without-where CRITICAL"],
     ),
     ("CREATE PROCEDURE p() BEGIN SELECT 1; END; CALL p()", &[]),
     ("DROP PROCEDURE p", &["drop-object MEDIUM"]),
@@ -705,6 +895,8 @@ const TESTED_ELSEWHERE: &[&str] = &[
     "table-rebuild",
     "drop-without-if-exists",
     "missing-lock-timeout",
+    // In the engine, which applies the comments.
+    "unused-ignore",
 ];
 
 #[test]
@@ -784,12 +976,28 @@ fn tables_created_in_the_same_file_are_exempt() {
         ),
         ["drop-table CRITICAL"]
     );
-    // The table may already exist and be in use.
     assert_eq!(
         found(
             PostgreSQL,
-            "CREATE TABLE IF NOT EXISTS a (id INT); CREATE INDEX i ON a (id);"
+            "CREATE TABLE a (id INT); DROP TABLE public.a; CREATE VIEW public.v AS SELECT 1; \
+             DROP VIEW v;"
         ),
+        [""; 0]
+    );
+    // The table can only exist if the file runs again. That is no reason to
+    // delete data.
+    let create = "CREATE TABLE IF NOT EXISTS a (id INT); CREATE INDEX i ON a (id); \
+                  ALTER TABLE public.a ALTER id SET NOT NULL, DROP x; DELETE FROM a;";
+    let lost = ["drop-column CRITICAL", "delete-without-where CRITICAL"];
+    assert_eq!(found(PostgreSQL, create), lost);
+    let block =
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1) THEN CREATE TABLE a (id INT); END IF; END $$; \
+                 CREATE INDEX i ON a (id);";
+    assert_eq!(found(PostgreSQL, block), [""; 0]);
+    // An earlier migration creates it.
+    let index = "CREATE TABLE IF NOT EXISTS a (id INT); CREATE INDEX i ON a (id);";
+    assert_eq!(
+        after(PostgreSQL, "CREATE TABLE a (id INT);", index),
         ["create-index-not-concurrent HIGH"]
     );
 }
@@ -1117,6 +1325,227 @@ fn validated_constraint_makes_set_not_null_cheap() {
         let found = found(PostgreSQL, &sql);
         assert_eq!(found.last().unwrap(), "set-not-null HIGH", "{sql}");
     }
+}
+
+/// Findings of the second file, which runs after the first.
+fn after(database: DatabaseKind, earlier: &str, sql: &str) -> Vec<String> {
+    let earlier = MigrationInput::from_sql(earlier, database, "1.sql");
+    let input = MigrationInput::from_sql(sql, database, "2.sql");
+    let mut known = Schema::default();
+    for statement in &earlier.statements {
+        known.replay(statement);
+    }
+    let engine = RiskEngine::new(database, relaxed());
+    describe(&engine.analyze_after(&mut known, &input.statements))
+}
+
+#[test]
+fn time_zones_decide_what_a_change_costs() {
+    let create = "CREATE TABLE a (x TIMESTAMP(3), y TIMESTAMPTZ, z DATE);";
+    let (nothing, unknown, rewrite) = (
+        &[][..],
+        &["alter-column-type MEDIUM"][..],
+        &["alter-column-type HIGH"][..],
+    );
+    let change = "ALTER TABLE a ALTER x TYPE TIMESTAMPTZ;";
+    for (sql, expected) in [
+        (change.to_string(), unknown),
+        (format!("SET timezone = 'UTC'; {change}"), nothing),
+        (format!("SET TIME ZONE 'UTC'; {change}"), nothing),
+        (
+            format!("SET timezone TO 'Europe/Berlin'; {change}"),
+            unknown,
+        ),
+        (
+            format!("SET timezone = 'UTC'; RESET timezone; {change}"),
+            unknown,
+        ),
+        (
+            format!("BEGIN; SET LOCAL timezone = 'UTC'; {change} COMMIT;"),
+            nothing,
+        ),
+        (
+            format!("BEGIN; SET LOCAL timezone = 'UTC'; COMMIT; {change}"),
+            unknown,
+        ),
+        (
+            "SET timezone = 'UTC'; ALTER TABLE a ALTER z TYPE TIMESTAMP".into(),
+            rewrite,
+        ),
+        ("ALTER TABLE a ALTER y TYPE TIMESTAMP(3)".into(), rewrite),
+        (
+            "ALTER TABLE a ALTER x TYPE TIMESTAMPTZ USING x AT TIME ZONE 'UTC'".into(),
+            rewrite,
+        ),
+        (
+            "ALTER TABLE unknown ALTER x TYPE TIMESTAMPTZ".into(),
+            unknown,
+        ),
+    ] {
+        assert_eq!(after(PostgreSQL, create, &sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn functions_and_domains_decide_what_a_column_costs() {
+    let create = "CREATE FUNCTION s.code() RETURNS text LANGUAGE plpgsql AS $$ BEGIN END $$; \
+                  CREATE OR REPLACE FUNCTION one() RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; \
+                  CREATE DOMAIN positive AS int CHECK (VALUE > 0); CREATE DOMAIN name AS text;";
+    for (column, expected) in [
+        ("x TEXT DEFAULT code()", &["table-rewrite HIGH"][..]),
+        ("x TEXT DEFAULT s.code()", &["table-rewrite HIGH"]),
+        ("x TEXT DEFAULT unknown_function()", &["table-rewrite HIGH"]),
+        ("x INT DEFAULT one()", &[]),
+        ("x TIMESTAMPTZ DEFAULT date_trunc('day', now())", &[]),
+        ("x positive", &["table-rewrite HIGH"]),
+        ("x name", &[]),
+    ] {
+        let sql = format!("ALTER TABLE a ADD COLUMN {column}");
+        assert_eq!(after(PostgreSQL, create, &sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn what_belongs_to_a_dropped_column_goes_with_it() {
+    let create = "CREATE TABLE a (id INT, x INT, y INT, CONSTRAINT u UNIQUE (x)); \
+                  CREATE INDEX ix ON a (x); CREATE INDEX iy ON a (y);";
+    let dropped = ["drop-column CRITICAL"];
+    for (sql, expected) in [
+        ("DROP INDEX ix; ALTER TABLE a DROP COLUMN x", &dropped[..]),
+        ("ALTER TABLE a DROP CONSTRAINT u, DROP COLUMN x", &dropped),
+        (
+            "DROP INDEX iy; ALTER TABLE a DROP COLUMN x",
+            &["drop-index MEDIUM", "drop-column CRITICAL"],
+        ),
+        ("DROP INDEX ix; DROP TABLE a", &["drop-table CRITICAL"]),
+    ] {
+        assert_eq!(after(PostgreSQL, create, sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn a_key_from_an_index_makes_its_columns_required() {
+    let create = "CREATE TABLE a (x INT, y INT NOT NULL); CREATE UNIQUE INDEX ix ON a (x); \
+                  CREATE UNIQUE INDEX iy ON a (y);";
+    for (sql, expected) in [
+        (
+            "ALTER TABLE a ADD PRIMARY KEY USING INDEX ix",
+            &["set-not-null HIGH"][..],
+        ),
+        (
+            "ALTER TABLE a ADD CONSTRAINT k PRIMARY KEY USING INDEX iy",
+            &[],
+        ),
+        ("ALTER TABLE a ADD CONSTRAINT k UNIQUE USING INDEX ix", &[]),
+        (
+            "ALTER TABLE b ADD CONSTRAINT k PRIMARY KEY USING INDEX ix",
+            &[],
+        ),
+    ] {
+        assert_eq!(after(PostgreSQL, create, sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn earlier_migrations_tell_what_a_change_costs() {
+    let create = "CREATE TABLE public.a (id INT PRIMARY KEY, x VARCHAR(20) NOT NULL, y INT, \
+                  z VARCHAR(20) CHECK (z <> ''));";
+    let (cheap, rewrite) = ([""; 0], ["alter-column-type HIGH"]);
+    for (sql, expected) in [
+        ("ALTER TABLE a ALTER x TYPE VARCHAR(50)", &cheap[..]),
+        ("ALTER TABLE a ALTER x TYPE TEXT USING x::text", &cheap),
+        ("ALTER TABLE a ALTER x TYPE TEXT USING lower(x)", &rewrite),
+        ("ALTER TABLE a ALTER x TYPE VARCHAR(10)", &rewrite),
+        ("ALTER TABLE a ALTER y TYPE BIGINT", &rewrite),
+        // The check runs again for every row.
+        ("ALTER TABLE a ALTER z TYPE TEXT", &rewrite),
+        ("ALTER TABLE b ALTER x TYPE TEXT", &rewrite),
+        ("ALTER TABLE a ALTER x SET NOT NULL", &cheap),
+        ("ALTER TABLE a ALTER y SET NOT NULL", &["set-not-null HIGH"]),
+        (
+            "ALTER TABLE a ALTER x DROP NOT NULL; ALTER TABLE a ALTER x SET NOT NULL",
+            &["set-not-null HIGH"],
+        ),
+    ] {
+        assert_eq!(after(PostgreSQL, create, sql), expected, "{sql}");
+    }
+
+    let check = "ALTER TABLE a ADD CONSTRAINT c CHECK (y IS NOT NULL) NOT VALID;";
+    let set = "ALTER TABLE a ALTER COLUMN y SET NOT NULL";
+    let valid = format!("{create} {check} ALTER TABLE a VALIDATE CONSTRAINT c;");
+    assert_eq!(after(PostgreSQL, &valid, set), cheap);
+    let not_valid = format!("{create} {check}");
+    assert_eq!(after(PostgreSQL, &not_valid, set), ["set-not-null HIGH"]);
+
+    // A primary key with a name of its own.
+    let named = "CREATE TABLE a (x INT, CONSTRAINT k PRIMARY KEY (x));";
+    let drop = "ALTER TABLE a DROP CONSTRAINT k";
+    assert_eq!(after(PostgreSQL, named, drop), ["drop-constraint HIGH"]);
+
+    // What may have changed is not relied on.
+    for unclear in [
+        "DO $$ BEGIN IF f() THEN ALTER TABLE a ALTER x TYPE CHAR(9); END IF; END $$;",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE a ' || f(x); END $$;",
+        "ALTER TABLE a SPLIT x;",
+    ] {
+        let earlier = format!("{create} {unclear}");
+        let sql = "ALTER TABLE a ALTER x TYPE TEXT";
+        assert_eq!(after(PostgreSQL, &earlier, sql), rewrite, "{unclear}");
+    }
+}
+
+#[test]
+fn earlier_migrations_tell_what_mysql_does_in_place() {
+    let create = "CREATE TABLE a (x VARCHAR(20) NOT NULL, y ENUM('a','b'), z INT);";
+    let (none, same) = ([""; 0], ["alter-column-type MEDIUM"]);
+    let copies = ["alter-column-type HIGH"];
+    for (sql, expected) in [
+        ("ALTER TABLE a MODIFY x VARCHAR(50) NOT NULL", &none[..]),
+        ("ALTER TABLE a MODIFY x VARCHAR(500) NOT NULL", &copies),
+        ("ALTER TABLE a MODIFY y ENUM('a','b','c')", &none),
+        ("ALTER TABLE a MODIFY y ENUM('b','a')", &copies),
+        ("ALTER TABLE a MODIFY z INT DEFAULT 1", &none),
+        ("ALTER TABLE a MODIFY z INT NOT NULL", &same),
+        ("ALTER TABLE a MODIFY z BIGINT", &copies),
+        ("ALTER TABLE a MODIFY x VARCHAR(50)", &copies),
+        (
+            "ALTER TABLE a MODIFY x VARCHAR(20) CHARACTER SET utf8mb4 NOT NULL",
+            &copies,
+        ),
+    ] {
+        assert_eq!(after(MySQL, create, sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn migration_tools_open_a_transaction() {
+    let index = "CREATE INDEX CONCURRENTLY i ON a (x);";
+    let named = |file: &str, sql: &str| {
+        let input = MigrationInput::from_sql(sql, PostgreSQL, file);
+        describe(&RiskEngine::new(PostgreSQL, relaxed()).analyze_statements(&input.statements))
+    };
+    let fails = ["concurrently-in-transaction HIGH"];
+    let goose = format!("-- +goose Up\n{index}\n-- +goose Down\nDROP TABLE a;");
+    assert_eq!(named("1.sql", &goose), fails);
+    assert_eq!(
+        named("1.sql", &format!("-- +goose NO TRANSACTION\n{goose}")),
+        [""; 0]
+    );
+    assert_eq!(named("1_a.up.sql", &format!("SELECT 1; {index}")), fails);
+    assert_eq!(named("1_a.up.sql", index), [""; 0]);
+    // It ends the transaction of the tool.
+    assert_eq!(
+        named("1.sql", &format!("-- migrate:up\nCOMMIT; {index}")),
+        [""; 0]
+    );
+    // MySQL has no transactions for changes of the schema.
+    assert_eq!(
+        found(
+            MySQL,
+            "-- +goose Up\nINSERT INTO a VALUES (1); ALTER TABLE a ADD x INT;"
+        ),
+        [""; 0]
+    );
 }
 
 #[test]

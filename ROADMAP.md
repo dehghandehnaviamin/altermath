@@ -12,8 +12,7 @@
 
 ## Later
 
-- Ignoring a finding with a comment in the SQL file
-- Transactions opened by the migration tool (Prisma, Alembic, Flyway)
+- Transactions opened by Prisma and Alembic
 - The version of the database, since MariaDB 11.2 and newer block less
 - Table sizes from a live database, for estimates of lock times
 - User-defined rules

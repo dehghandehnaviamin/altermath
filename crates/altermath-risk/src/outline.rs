@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 use altermath_parser::words::{scan_words, Literals, Word};
 use altermath_parser::ParsedStatement;
-use sqlparser::ast::{AlterTableOperation, ObjectType, Statement};
+use sqlparser::ast::{AlterTableOperation, ObjectType, Statement, TableConstraint};
 
 use crate::rules::object_name;
+use crate::scope::without_public;
 use crate::session::transaction_change;
 
 /// Objects that are found by name, without tables.
@@ -33,14 +34,22 @@ struct Change {
 pub(crate) struct Outline {
     /// Tables renamed.
     renames: Vec<Step>,
+    /// Types renamed, without their schemas.
+    types_renamed: Vec<Step>,
     /// Rows read from one table and inserted into another.
     copies: Vec<Step>,
     tables_created: Vec<(usize, String)>,
     tables_dropped: Vec<(usize, String)>,
+    /// Columns dropped, with their table.
+    columns_dropped: Vec<(usize, String, String)>,
+    /// Constraints added, with their table.
+    constraints_added: Vec<(usize, String, String)>,
     /// Other objects created, by kind and name.
     objects: HashMap<(String, String), Vec<usize>>,
     /// Triggers with their table.
     triggers: Vec<(usize, String, String)>,
+    /// Policies with their table.
+    policies: Vec<(usize, String, String)>,
     /// Procedures with the statement that creates them.
     procedures: HashMap<String, String>,
     /// Statements that change rows or the schema.
@@ -74,12 +83,30 @@ impl Outline {
                 name, operations, ..
             }) => {
                 for operation in operations {
-                    if let AlterTableOperation::RenameTable { table_name } = operation {
-                        self.renames.push(Step {
-                            at,
-                            from: object_name(name),
-                            to: object_name(table_name),
-                        });
+                    let table = object_name(name);
+                    match operation {
+                        AlterTableOperation::RenameTable { table_name } => {
+                            self.renames.push(Step {
+                                at,
+                                from: table,
+                                to: object_name(table_name),
+                            });
+                        }
+                        AlterTableOperation::DropColumn { column_name, .. } => {
+                            let column = column_name.value.clone();
+                            self.columns_dropped.push((at, table, column));
+                        }
+                        AlterTableOperation::AddConstraint(
+                            TableConstraint::Check { name, .. }
+                            | TableConstraint::ForeignKey { name, .. }
+                            | TableConstraint::PrimaryKey { name, .. }
+                            | TableConstraint::Unique { name, .. },
+                        ) => {
+                            let name = name.as_ref().map(|name| name.value.clone());
+                            self.constraints_added
+                                .extend(name.map(|name| (at, table, name)));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -100,6 +127,26 @@ impl Outline {
                 table: name(target),
                 creates: is(0, "CREATE"),
             });
+        }
+
+        let type_name = |i: usize| {
+            let name = words.get(i).map_or("", |w| w.text.as_str());
+            name.rsplit('.').next().unwrap_or_default().to_string()
+        };
+        if is(0, "ALTER") && is(1, "TYPE") && is(3, "RENAME") && is(4, "TO") {
+            self.types_renamed.push(Step {
+                at,
+                from: type_name(2),
+                to: type_name(5),
+            });
+        } else if is(0, "CREATE") && is(1, "POLICY") {
+            let on = (3..words.len()).find(|&i| is(i, "ON"));
+            if let (Some(policy), Some(table)) = (name(2), on.and_then(|on| name(on + 1))) {
+                self.policies.push((at, policy, table));
+            }
+        } else if is(0, "CREATE") && is(1, "TYPE") {
+            let key = ("TYPE".to_string(), type_name(2));
+            self.objects.entry(key).or_default().push(at);
         }
 
         // INSERT INTO b SELECT ... FROM a, CREATE TABLE b AS SELECT ... FROM a
@@ -189,6 +236,43 @@ impl Outline {
         self.created_at(kind, name).iter().any(|&at| at < now)
     }
 
+    /// Whether a type takes the name of `name` after `now`.
+    pub fn type_returns(&self, name: &str, now: usize) -> bool {
+        let name = name.rsplit('.').next().unwrap_or_default();
+        let renamed = self
+            .types_renamed
+            .iter()
+            .any(|r| r.at > now && r.to == name);
+        renamed || self.returns("TYPE", name, now)
+    }
+
+    /// Whether `name` was moved away before `now` to make room for another type.
+    pub fn was_replaced(&self, name: &str, now: usize) -> bool {
+        let name = name.rsplit('.').next().unwrap_or_default();
+        self.types_renamed.iter().any(|r| {
+            let before = self.exists("TYPE", &r.from, now);
+            r.at < now && r.to == name && (before || self.type_returns(&r.from, r.at))
+        })
+    }
+
+    /// Whether a constraint is added again by the statement at `now` or later.
+    pub fn constraint_returns(&self, table: &str, name: &str, now: usize) -> bool {
+        self.constraints_added.iter().any(|(at, on, constraint)| {
+            *at >= now && constraint == name && without_public(on) == without_public(table)
+        })
+    }
+
+    /// Whether a table, or one of its columns, is dropped by the statement at
+    /// `now` or later. What belongs to them is then of no use.
+    pub fn is_dropped(&self, table: &str, columns: &[String], now: usize) -> bool {
+        let table = without_public(table);
+        let gone = |at: usize, name: &str| at >= now && without_public(name) == table;
+        self.tables_dropped.iter().any(|(at, name)| gone(*at, name))
+            || self.columns_dropped.iter().any(|(at, name, column)| {
+                gone(*at, name) && columns.iter().any(|c| c.trim_matches('"') == column)
+            })
+    }
+
     fn created_at(&self, kind: &str, name: &str) -> &[usize] {
         self.objects
             .get(&(kind.to_string(), name.to_string()))
@@ -201,6 +285,20 @@ impl Outline {
         self.triggers.iter().any(|(at, name, on)| {
             *at > now && name == trigger && table.is_none_or(|table| table == on)
         })
+    }
+
+    /// Whether the policy is created again after `now`.
+    pub fn policy_returns(&self, policy: &str, table: Option<&str>, now: usize) -> bool {
+        self.policies.iter().any(|(at, name, on)| {
+            *at > now
+                && name == policy
+                && table.is_none_or(|table| without_public(table) == without_public(on))
+        })
+    }
+
+    pub fn has_policy(&self, table: &str) -> bool {
+        let mut policies = self.policies.iter();
+        policies.any(|(_, _, on)| without_public(on) == without_public(table))
     }
 
     pub fn procedure(&self, name: &str) -> Option<&str> {

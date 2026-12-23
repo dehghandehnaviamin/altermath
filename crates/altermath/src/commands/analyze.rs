@@ -5,12 +5,14 @@ use altermath_engine::AnalysisPipeline;
 use altermath_parser::MigrationInput;
 use altermath_terminal::run_tui;
 
-use crate::cli::OutputFormat;
-use crate::commands::{load_path, render, write_file};
+use crate::cli::{OutputFormat, Scope};
+use crate::commands::scope::select;
+use crate::commands::{render, write_file};
 
 pub fn run(
     config: &Config,
     paths: &[PathBuf],
+    scope: &Scope,
     format: OutputFormat,
     tui: bool,
     html_path: Option<&Path>,
@@ -18,12 +20,11 @@ pub fn run(
 ) -> anyhow::Result<()> {
     // Findings of all paths belong to one report.
     let database = config.database.kind();
-    let inputs = paths
-        .iter()
-        .map(|path| load_path(path, database))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let input = MigrationInput::merge(database, inputs);
-    let report = AnalysisPipeline::new(config.clone()).analyze(&input)?;
+    let mut selection = select(paths, scope, database)?;
+    let inputs = selection.inputs.into_iter().map(|(_, input)| input);
+    let input = MigrationInput::merge(database, inputs.collect());
+    let report =
+        AnalysisPipeline::new(config.clone()).analyze_after(&mut selection.known, &input)?;
 
     if let Some(path) = html_path {
         write_file(path, &render(&report, OutputFormat::Html, config)?)?;

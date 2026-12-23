@@ -36,7 +36,12 @@ pub(crate) fn expand(statements: Vec<RawStatement>) -> Vec<RawStatement> {
     for raw in statements {
         if let Some(source) = prepared_source(&raw.sql) {
             match value_of(&raw, source, &variables) {
-                Some(commands) if !commands.is_empty() => expanded.extend(commands),
+                Some(mut commands) if !commands.is_empty() => {
+                    for command in &mut commands {
+                        command.ignores.extend(raw.ignores.iter().cloned());
+                    }
+                    expanded.extend(commands);
+                }
                 _ => expanded.push(raw),
             }
             continue;
@@ -134,10 +139,11 @@ fn value_of(raw: &RawStatement, from: usize, variables: &HashMap<String, Value>)
             .is_some_and(|w| COMMANDS.contains(&w.as_str()));
         // A single word is a value, such as a privilege name.
         if start >= from && command && sql.contains(char::is_whitespace) {
+            let line = raw.line + raw.sql[..start].matches('\n').count();
             let command = RawStatement {
-                sql: sql.to_string(),
-                line: raw.line + raw.sql[..start].matches('\n').count(),
                 conditional: true,
+                block: raw.block,
+                ..RawStatement::new(sql, line)
             };
             add(&mut commands, command);
         }

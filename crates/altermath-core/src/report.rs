@@ -86,6 +86,9 @@ pub struct AnalysisStatistics {
     pub medium_count: usize,
     pub low_count: usize,
     pub info_count: usize,
+    /// Findings that comments in the files ignore.
+    #[serde(default)]
+    pub ignored_count: usize,
 }
 
 impl AnalysisReport {
@@ -110,7 +113,10 @@ impl AnalysisReport {
     pub fn compute_statistics(&mut self) {
         use crate::types::Severity;
 
-        self.statistics = AnalysisStatistics::default();
+        self.statistics = AnalysisStatistics {
+            ignored_count: self.statistics.ignored_count,
+            ..AnalysisStatistics::default()
+        };
 
         let mut tables = indexmap::IndexSet::new();
         let mut columns = indexmap::IndexSet::new();

@@ -2,7 +2,9 @@
 
 Every finding carries the ID of the rule that produced it. Use the IDs in `ignore_rules` and `severity_overrides`. IDs are stable: they are not renamed or reused within a major version.
 
-Tables created earlier in the same file are empty and unused, so changing them is not reported.
+Tables created earlier in the same file are empty and unused, so changing them is not reported. The same is true for `CREATE TABLE IF NOT EXISTS`, except that lost data is still reported.
+
+Some rules depend on what a table looks like. That is known when the file with its `CREATE TABLE` is part of the run, or is read with `--since` or `--history`.
 
 ## Statement rules
 
@@ -128,9 +130,11 @@ Includes MySQL's `CHANGE COLUMN` with a new name.
 
 A column definition is changed.
 
-**Severity:** High, Medium on MySQL and MariaDB for a column added earlier in the file with the same type
+**Severity:** High, Medium between `TIMESTAMP` and `TIMESTAMPTZ`, and on MySQL and MariaDB for a column added earlier in the file with the same type
 
-PostgreSQL's `ALTER COLUMN ... TYPE` and MySQL's `MODIFY` and `CHANGE`. The current type is not known, so changes that are in fact cheap, such as `VARCHAR(50)` to `VARCHAR(100)`, are reported too.
+PostgreSQL's `ALTER COLUMN ... TYPE` and MySQL's `MODIFY` and `CHANGE`. When the current type is known, a change that PostgreSQL makes without writing the table again, such as `VARCHAR(50)` to `VARCHAR(100)`, is not reported. Otherwise it is.
+
+From `TIMESTAMP` to `TIMESTAMPTZ` or back is Medium: it is only cheap when the session uses UTC, so put `SET timezone = 'UTC'` before it.
 
 ### alter-type
 
@@ -218,7 +222,7 @@ CONCURRENTLY is used inside a transaction.
 
 **Severity:** High
 
-PostgreSQL rejects the statement. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool.
+PostgreSQL rejects the statement. A transaction counts when the file opens it, or when [the migration tool](../README.md#migration-tools) does.
 
 ### invalid-index-kept
 
@@ -227,6 +231,30 @@ IF NOT EXISTS accepts the broken index of a failed build.
 **Severity:** Medium
 
 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on PostgreSQL. A build that fails leaves an invalid index with the same name, and the next attempt does nothing. Not reported when the file drops the index first.
+
+### timeout-cancels-build
+
+A timeout can cancel a concurrent index build.
+
+**Severity:** Medium for `statement_timeout`, Low for `lock_timeout`
+
+`CREATE INDEX CONCURRENTLY` or `REINDEX ... CONCURRENTLY` on PostgreSQL while a timeout below an hour is set in the file. The build waits for every older transaction, and one that is cancelled leaves an invalid index. A `lock_timeout` is not reported when the file drops the index first.
+
+### foreign-key-without-index
+
+The columns of a foreign key have no index.
+
+**Severity:** Low
+
+Reported on PostgreSQL for `ON DELETE CASCADE`, `SET NULL` and `SET DEFAULT`, when the table is known and no index that starts with a column of the key exists at the end of the file. MySQL and MariaDB create the index themselves.
+
+### json-column
+
+A json column cannot be compared.
+
+**Severity:** Low
+
+Adding a `json` column to an existing table on PostgreSQL. `jsonb` is not reported.
 
 ### table-rewrite
 
@@ -244,7 +272,15 @@ Rows are changed while the transaction still locks a table.
 
 **Severity:** High, Medium when the statement has a condition
 
-An `UPDATE`, `DELETE` or `INSERT ... SELECT` after a schema change in the same transaction, on PostgreSQL. Locks are held until `COMMIT`. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool. Statements with a `LIMIT` or for a single `id` are not reported.
+An `UPDATE`, `DELETE` or `INSERT ... SELECT` after a schema change in the same transaction, on PostgreSQL. Locks are held until `COMMIT`. A transaction counts when the file opens it, or when [the migration tool](../README.md#migration-tools) does. Statements with a `LIMIT` or for a single `id` are not reported.
+
+### validate-under-lock
+
+A constraint is validated while the transaction still locks the table.
+
+**Severity:** High
+
+`VALIDATE CONSTRAINT` on PostgreSQL after another statement of the same transaction has locked the table, most often the `ADD CONSTRAINT ... NOT VALID` itself.
 
 ### many-tables-locked
 
@@ -288,13 +324,29 @@ Foreign keys or triggers are turned off.
 
 Rows written meanwhile are not checked later, when the checks are on again. MySQL's `FOREIGN_KEY_CHECKS = 0` is reported when a later statement changes rows or an existing table.
 
+### row-security-off
+
+Row level security is turned off for a table.
+
+**Severity:** High
+
+`DISABLE ROW LEVEL SECURITY` on an existing table.
+
+### row-security-without-policy
+
+Row level security hides every row until there is a policy.
+
+**Severity:** Medium
+
+`ENABLE ROW LEVEL SECURITY` on an existing table, when neither the file nor a known earlier one creates a policy for it.
+
 ### enum-value-in-transaction
 
 A new enum value is used before it is committed.
 
 **Severity:** High
 
-PostgreSQL rejects the statement that uses the value. Only a `BEGIN` in the file is seen, not a transaction opened by the migration tool.
+PostgreSQL rejects the statement that uses the value. A transaction counts when the file opens it, or when [the migration tool](../README.md#migration-tools) does.
 
 ### implicit-commit
 
@@ -318,13 +370,21 @@ The statement could not be analyzed and needs a manual review.
 
 **Severity:** Medium, High if the text contains a command that removes data
 
-Statements that are neither parsed nor recognised, such as `DO` blocks. They are never skipped in silence.
+Statements that are neither parsed nor recognised. They are never skipped in silence.
+
+The statements in `DO` blocks, and in functions and procedures that the file creates and calls, are analyzed one by one. SQL that a block puts together is analyzed too if only names are missing, as in `EXECUTE format('ALTER TABLE %I ...', name)`. Other dynamic SQL is reported here, and so are blocks in other languages and calls of routines that the file does not create.
 
 The comment that Django's `sqlmigrate` prints for `RunPython`, `THIS OPERATION CANNOT BE WRITTEN AS SQL`, is reported here too: the file does not show what the step does.
 
-The body of a procedure is not analyzed, so the first `CALL` of a procedure is reported, unless the file creates it and it changes nothing.
-
 On MySQL and MariaDB, the SQL that `PREPARE` runs is analyzed when it is written out in the file, also as one of the choices of `IF(...)`. SQL that is put together with `CONCAT` or read from a table is reported here.
+
+### unused-ignore
+
+A comment that ignores a rule has no effect.
+
+**Severity:** Low
+
+The rule in an [`altermath:ignore`](../README.md#ignoring-a-finding) comment does not exist, is missing, or reports nothing where the comment is. The statement may have been changed, or the comment is in the wrong place.
 
 ## Schema diff rules
 

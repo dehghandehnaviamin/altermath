@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use altermath_core::{Config, DatabaseKind, Severity};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::commands;
 use crate::doctor;
@@ -39,6 +39,9 @@ pub enum Commands {
         /// SQL files or directories, analyzed together
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+
+        #[command(flatten)]
+        scope: Scope,
 
         /// Output format [default: from the configuration file, else terminal]
         #[arg(long)]
@@ -86,6 +89,9 @@ pub enum Commands {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
 
+        #[command(flatten)]
+        scope: Scope,
+
         /// Lowest severity that fails the check: critical, high, medium, low or info
         /// [default: from the configuration file, else high]
         #[arg(long)]
@@ -101,6 +107,19 @@ pub enum Commands {
 
     /// Quick risk summary for a migration file or directory
     Risk { path: PathBuf },
+}
+
+/// Which migrations are judged, and what is known about the tables before.
+#[derive(Args)]
+pub struct Scope {
+    /// Only check files that are not in this git commit or branch yet. The older
+    /// ones under the paths tell what the tables look like
+    #[arg(long, value_name = "COMMIT")]
+    pub since: Option<String>,
+
+    /// Directory with earlier migrations, which tell what the tables look like
+    #[arg(long, value_name = "DIRECTORY")]
+    pub history: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -136,6 +155,7 @@ impl Cli {
         match self.command {
             Commands::Analyze {
                 paths,
+                scope,
                 format,
                 tui,
                 html,
@@ -145,6 +165,7 @@ impl Cli {
                 commands::analyze::run(
                     &config,
                     &paths,
+                    &scope,
                     format,
                     tui,
                     html.as_deref(),
@@ -171,13 +192,14 @@ impl Cli {
             }
             Commands::Ci {
                 paths,
+                scope,
                 fail_on,
                 sarif,
             } => {
                 if let Some(severity) = fail_on {
                     config.ci.fail_on = severity.as_str().to_lowercase();
                 }
-                return commands::ci::run(&config, &paths, sarif.as_deref());
+                return commands::ci::run(&config, &paths, &scope, sarif.as_deref());
             }
             Commands::Doctor => unreachable!("handled before the configuration is loaded"),
             Commands::Risk { path } => {

@@ -4,6 +4,7 @@ pub mod compare;
 pub mod explain;
 pub mod report;
 pub mod risk;
+pub mod scope;
 
 use std::io::IsTerminal;
 use std::path::Path;

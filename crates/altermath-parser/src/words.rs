@@ -7,6 +7,8 @@ pub struct Word {
     pub text: String,
     pub start: usize,
     pub end: usize,
+    /// How many parentheses are open around it.
+    pub depth: usize,
 }
 
 /// What to do with text inside literals.
@@ -20,71 +22,79 @@ pub enum Literals {
 
 /// Returns the words of `sql`, leaving out comments and punctuation.
 pub fn scan_words(sql: &str, literals: Literals) -> Vec<Word> {
-    let chars: Vec<(usize, char)> = sql.char_indices().collect();
-    let offset = |i: usize| chars.get(i).map_or(sql.len(), |c| c.0);
-    let at = |i: usize| chars.get(i).map(|c| c.1);
-
-    let mut words = Vec::new();
+    let bytes = sql.as_bytes();
+    // The end of what starts at `from` and ends with `end`.
+    let after = |from: usize, end: &str| {
+        let rest = sql.get(from..).unwrap_or_default();
+        rest.find(end).map_or(sql.len(), |at| from + at + end.len())
+    };
+    let mut words = Vec::with_capacity(sql.len() / 8);
     let mut current: Option<Word> = None;
+    let mut depth = 0usize;
     let mut i = 0;
 
-    while let Some(c) = at(i) {
-        let next = at(i + 1);
-
+    while let Some(&byte) = bytes.get(i) {
         // Quoted identifiers are part of the word they appear in.
-        if c == '"' || c == '`' {
-            let end = (i + 1..chars.len())
-                .find(|&j| at(j) == Some(c))
-                .unwrap_or(chars.len());
-            let word = current.get_or_insert_with(|| Word {
-                text: String::new(),
-                start: offset(i),
-                end: offset(i),
-            });
-            word.text.push_str(&sql[offset(i + 1)..offset(end)]);
-            word.end = offset(end + 1);
-            i = end + 1;
-            continue;
-        }
-
-        if c.is_alphanumeric() || c == '_' || c == '.' {
-            let word = current.get_or_insert_with(|| Word {
-                text: String::new(),
-                start: offset(i),
-                end: offset(i),
-            });
-            word.text.push(c);
-            word.end = offset(i + 1);
-            i += 1;
+        let end = if byte == b'"' || byte == b'`' {
+            after(i + 1, if byte == b'"' { "\"" } else { "`" })
+        } else {
+            i + word_length(&sql[i..])
+        };
+        if end > i {
+            let text = if byte == b'"' || byte == b'`' {
+                sql[i + 1..end].trim_end_matches(char::from(byte))
+            } else {
+                &sql[i..end]
+            };
+            match &mut current {
+                Some(word) => {
+                    word.text.push_str(text);
+                    word.end = end;
+                }
+                None => {
+                    current = Some(Word {
+                        text: text.to_string(),
+                        start: i,
+                        end,
+                        depth,
+                    });
+                }
+            }
+            i = end;
             continue;
         }
 
         words.extend(current.take());
-
-        if c == '-' && next == Some('-') {
-            while at(i).is_some_and(|c| c != '\n') {
-                i += 1;
+        let next = bytes.get(i + 1);
+        i = match byte {
+            b'-' if next == Some(&b'-') => after(i, "\n"),
+            b'/' if next == Some(&b'*') => after(i + 2, "*/"),
+            b'\'' if literals == Literals::Skip => after(i + 1, "'"),
+            b'$' if literals == Literals::Skip => dollar_quote_end(sql, i).unwrap_or(i + 1),
+            b'(' => {
+                depth += 1;
+                i + 1
             }
-        } else if c == '/' && next == Some('*') {
-            i += 2;
-            while i < chars.len() && !(at(i) == Some('*') && at(i + 1) == Some('/')) {
-                i += 1;
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i + 1
             }
-            i += 2;
-        } else if c == '\'' && literals == Literals::Skip {
-            i += 1;
-            while at(i).is_some_and(|c| c != '\'') {
-                i += 1;
-            }
-            i += 1;
-        } else if c == '$' && literals == Literals::Skip {
-            i = dollar_quote_end(&chars, i).unwrap_or(i + 1);
-        } else {
-            i += 1;
-        }
+            _ => i + sql[i..].chars().next().map_or(1, char::len_utf8),
+        };
     }
     words.extend(current);
     words
+}
+
+/// How many bytes at the start of `text` belong to a word without quotes.
+fn word_length(text: &str) -> usize {
+    let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.';
+    let ascii = text.bytes().take_while(is_word).count();
+    if text.as_bytes().get(ascii).is_none_or(u8::is_ascii) {
+        return ascii;
+    }
+    text.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(text.len())
 }
 
 /// Upper-cased words of `sql`, for keyword matching.
@@ -98,45 +108,40 @@ pub fn upper_words(sql: &str, literals: Literals) -> Vec<String> {
 /// The string literals of `sql` without their quotes. Those in dollar-quoted
 /// bodies are left out.
 pub fn literals(sql: &str) -> Vec<String> {
-    let chars: Vec<(usize, char)> = sql.char_indices().collect();
-    let at = |i: usize| chars.get(i).map(|c| c.1);
-    let find = |from: usize, quote: char| {
-        (from..chars.len())
-            .find(|&j| at(j) == Some(quote))
-            .unwrap_or(chars.len())
+    let after = |from: usize, end: &str| {
+        let rest = sql.get(from..).unwrap_or_default();
+        rest.find(end).map_or(sql.len(), |at| from + at + end.len())
     };
     let mut literals = Vec::new();
     let mut i = 0;
-    while let Some(c) = at(i) {
-        match c {
-            '-' if at(i + 1) == Some('-') => i = find(i, '\n'),
-            '/' if at(i + 1) == Some('*') => {
-                i += 2;
-                while i < chars.len() && !(at(i) == Some('*') && at(i + 1) == Some('/')) {
-                    i += 1;
-                }
-                i += 1;
-            }
-            '"' | '`' => i = find(i + 1, c),
-            '$' => i = dollar_quote_end(&chars, i).unwrap_or(i + 1) - 1,
-            '\'' => {
+    while let Some(at) = sql[i..].find(['-', '/', '"', '`', '$', '\'']) {
+        i += at;
+        let rest = &sql[i..];
+        i = match rest.as_bytes()[0] {
+            b'-' if rest.starts_with("--") => after(i, "\n"),
+            b'/' if rest.starts_with("/*") => after(i + 2, "*/"),
+            b'"' => after(i + 1, "\""),
+            b'`' => after(i + 1, "`"),
+            b'$' => dollar_quote_end(sql, i).unwrap_or(i + 1),
+            b'\'' => {
                 let mut text = String::new();
-                i += 1;
-                while let Some(c) = at(i) {
-                    if c == '\'' {
-                        if at(i + 1) != Some('\'') {
-                            break;
-                        }
-                        i += 1;
+                let mut from = i + 1;
+                loop {
+                    let end = after(from, "'");
+                    let closed = sql[from..end].ends_with('\'');
+                    text.push_str(&sql[from..end - usize::from(closed)]);
+                    from = end;
+                    if !closed || !sql[end..].starts_with('\'') {
+                        break;
                     }
-                    text.push(c);
-                    i += 1;
+                    text.push('\'');
+                    from += 1;
                 }
                 literals.push(text);
+                from
             }
-            _ => {}
-        }
-        i += 1;
+            _ => i + 1,
+        };
     }
     literals
 }
@@ -146,20 +151,31 @@ pub fn contains_phrase(words: &[String], phrase: &[&str]) -> bool {
     words.windows(phrase.len()).any(|w| w == phrase)
 }
 
-fn dollar_quote_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
-    let tag_len = chars[start + 1..].iter().position(|c| c.1 == '$')?;
-    let tag = &chars[start..start + tag_len + 2];
-    if !tag[1..tag.len() - 1]
-        .iter()
-        .all(|c| c.1.is_alphanumeric() || c.1 == '_')
-    {
+/// Where the text quoted with `$tag$` that starts at `start` ends.
+pub(crate) fn dollar_quote_end(sql: &str, start: usize) -> Option<usize> {
+    let rest = &sql[start + 1..];
+    let length = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    if !rest[length..].starts_with('$') {
         return None;
     }
-    let same = |a: &[(usize, char)]| a.iter().zip(tag).all(|(x, y)| x.1 == y.1);
-    let body = start + tag.len();
-    (body..chars.len().saturating_sub(tag.len() - 1))
-        .find(|&i| same(&chars[i..i + tag.len()]))
-        .map(|i| i + tag.len())
+    let body = start + length + 2;
+    let tag = &sql[start..body];
+    let end = sql[body..].find(tag)?;
+    Some(body + end + tag.len())
+}
+
+/// Whether `text` contains `ascii`, whatever the case. Much cheaper than a scan,
+/// so it rules out most statements first.
+pub fn mentions(text: &str, ascii: &str) -> bool {
+    let (text, wanted) = (text.as_bytes(), ascii.as_bytes());
+    let Some(first) = wanted.first() else {
+        return true;
+    };
+    text.len() >= wanted.len()
+        && (0..=text.len() - wanted.len()).any(|at| {
+            text[at].eq_ignore_ascii_case(first)
+                && text[at..at + wanted.len()].eq_ignore_ascii_case(wanted)
+        })
 }
 
 #[cfg(test)]
@@ -200,6 +216,34 @@ mod tests {
         );
         assert_eq!(literals("SELECT 'open"), ["open"]);
         assert_eq!(literals("SELECT /* open"), [""; 0]);
+    }
+
+    #[test]
+    fn counts_open_parentheses() {
+        let words = scan_words("WITH a AS (SELECT f(')', x)) -- (\nDELETE", Literals::Skip);
+        let depths: Vec<_> = words.iter().map(|w| (w.text.as_str(), w.depth)).collect();
+        assert_eq!(
+            depths,
+            [
+                ("WITH", 0),
+                ("a", 0),
+                ("AS", 0),
+                ("SELECT", 1),
+                ("f", 1),
+                ("x", 2),
+                ("DELETE", 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn text_that_does_not_end_is_read_to_the_end() {
+        for sql in [
+            "a \"b", "a 'b", "a $$ b", "a /* b", "a -- b", "a $1", "é \"", "a '",
+        ] {
+            assert!(scan_words(sql, Literals::Skip).len() <= 2, "{sql}");
+            assert!(literals(sql).len() <= 1, "{sql}");
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ jobs:
         uses: dehghandehnaviamin/altermath@v{{version}}
         with:
           paths: sql
+          files: all
           dialect: postgresql
           fail-on: high</code></pre>
 <p>Your settings must point to this database, for example through environment variables. If the pull request adds a package, install the requirements again after the second <code>git checkout</code>. For MySQL or MariaDB, change the service and the <code>dialect</code>.</p>
