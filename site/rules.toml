@@ -927,25 +927,220 @@ text = "If the file is not meant for SQLite, check the `--dialect` option. The d
 [unparsed-statement]
 group = "fail"
 title = "DO blocks and dynamic SQL in migrations"
-description = "SQL inside DO blocks, procedures and CONCAT cannot be checked by a linter. How to write such a migration as plain statements, with SQL examples."
-lead = "A `DO` block is a small program. What it changes depends on the data it finds, so neither a tool nor a reviewer can be sure by reading the file."
+description = "SQL that a DO block or CONCAT puts together cannot be checked by a linter. How to write such a migration as plain statements, with SQL examples."
+lead = "A `DO` block can build its SQL from what it finds in the database. Neither a tool nor a reviewer can tell from the file what will run."
 dialect = "postgresql"
 risky = """
 DO $$
+DECLARE
+    task RECORD;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'users' AND column_name = 'nickname'
-    ) THEN
-        ALTER TABLE users ADD COLUMN nickname TEXT;
-    END IF;
+    FOR task IN SELECT command FROM cleanup_tasks LOOP
+        EXECUTE task.command;
+    END LOOP;
 END $$;
 """
 related = ["unsupported-by-dialect", "drop-without-if-exists"]
 
 [[unparsed-statement.steps]]
-text = "Use a plain statement where there is one. Many blocks only repeat what `IF NOT EXISTS` does."
-sql = "ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname TEXT;"
+text = "Write the statements out. The review then shows what will run."
+sql = """
+ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname TEXT;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS nickname TEXT;
+"""
 
 [[unparsed-statement.steps]]
-text = "Where a block is really needed, put it in a file of its own and have somebody read it. The finding makes sure that this is not forgotten."
+text = "If only a name is missing, use `format` with the rest of the statement in the file. Altermath then checks it like any other."
+sql = """
+DO $$
+BEGIN
+    EXECUTE format('ALTER TABLE %I ADD COLUMN nickname TEXT', current_schema() || '_users');
+END $$;
+"""
+
+[[unparsed-statement.steps]]
+text = "Where dynamic SQL is really needed, put it in a file of its own and have somebody read it. The finding makes sure that this is not forgotten."
+
+[validate-under-lock]
+group = "lock"
+title = "VALIDATE CONSTRAINT in the same transaction"
+description = "NOT VALID and VALIDATE CONSTRAINT avoid a long lock on PostgreSQL only in separate transactions. Why, and how to split the migration."
+lead = "`NOT VALID` followed by `VALIDATE CONSTRAINT` is the safe way to add a constraint. In one transaction it is as bad as the plain statement, because the lock of the first step is held until the second one is done."
+dialect = "postgresql"
+risky = """
+BEGIN;
+ALTER TABLE orders ADD CONSTRAINT orders_total_positive CHECK (total >= 0) NOT VALID;
+ALTER TABLE orders VALIDATE CONSTRAINT orders_total_positive;
+COMMIT;
+"""
+related = ["add-check-constraint", "add-foreign-key", "backfill-under-lock"]
+
+[[validate-under-lock.steps]]
+text = "Add the constraint in one migration. New rows are checked from now on."
+sql = """
+ALTER TABLE orders ADD CONSTRAINT orders_total_positive CHECK (total >= 0) NOT VALID;
+"""
+
+[[validate-under-lock.steps]]
+text = "Validate it in the next migration. Reads and writes continue meanwhile."
+sql = """
+ALTER TABLE orders VALIDATE CONSTRAINT orders_total_positive;
+"""
+
+[[validate-under-lock.steps]]
+text = "Many migration tools wrap each file in a transaction, so two statements in one file are not enough."
+
+[foreign-key-without-index]
+group = "lock"
+title = "Foreign keys need an index on PostgreSQL"
+description = "PostgreSQL does not index the columns of a foreign key. Every deleted parent row then scans the whole table. How to add the index without a lock."
+lead = "PostgreSQL does not create an index for a foreign key. With `ON DELETE CASCADE` or `SET NULL`, each deleted row then makes it read the whole table that refers to it."
+dialect = "postgresql"
+risky = """
+CREATE TABLE order_items (
+    id BIGINT PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+);
+"""
+related = ["add-foreign-key", "create-index-not-concurrent"]
+
+[[foreign-key-without-index.steps]]
+text = "Create the index in the same file, while the table is new and empty."
+sql = """
+CREATE TABLE order_items (
+    id BIGINT PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+);
+CREATE INDEX order_items_order_id ON order_items (order_id);
+"""
+
+[[foreign-key-without-index.steps]]
+text = "For a table that is in use, build the index without blocking writes."
+sql = """
+CREATE INDEX CONCURRENTLY order_items_order_id ON order_items (order_id);
+"""
+
+[row-security-without-policy]
+group = "app"
+title = "ENABLE ROW LEVEL SECURITY without a policy"
+description = "Without a policy, row level security on PostgreSQL hides every row from everybody but the owner, and no query fails. In which order to do it."
+lead = "From the moment row level security is enabled, a role that does not own the table sees no rows, unless a policy allows it. Queries do not fail. They return nothing."
+dialect = "postgresql"
+risky = """
+ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+"""
+related = ["row-security-off"]
+
+[[row-security-without-policy.steps]]
+text = "Create the policies first. They have no effect until security is enabled."
+sql = """
+CREATE POLICY documents_of_tenant ON documents
+    USING (tenant_id = current_setting('app.tenant_id')::bigint);
+ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+"""
+
+[[row-security-without-policy.steps]]
+text = "Test with the role that the application uses. The owner of the table and superusers see all rows, so a test with them proves nothing."
+
+[json-column]
+group = "app"
+title = "json or jsonb for a new column on PostgreSQL"
+description = "A json column has no equality operator, so SELECT DISTINCT and GROUP BY on the table start to fail. Why to use jsonb instead."
+lead = "PostgreSQL cannot compare two `json` values. A query such as `SELECT DISTINCT orders.*`, which many ORMs write, fails as soon as the table has such a column."
+dialect = "postgresql"
+risky = """
+ALTER TABLE orders ADD COLUMN details JSON;
+"""
+related = ["alter-column-type"]
+
+[[json-column.steps]]
+text = "Use `jsonb`. It can be compared and indexed, and it is faster to read."
+sql = """
+ALTER TABLE orders ADD COLUMN details JSONB;
+"""
+
+[[json-column.steps]]
+text = "Keep `json` only when the exact text matters, such as the order of keys or spaces for a signature."
+
+[row-security-off]
+group = "fail"
+title = "DISABLE ROW LEVEL SECURITY in a migration"
+description = "Turning row level security off shows all rows of a table to every role with access, whatever the policies say. What to do instead."
+lead = "The policies stay in place, but PostgreSQL no longer uses them. Every role with `SELECT` on the table reads the rows of all users or tenants."
+dialect = "postgresql"
+risky = """
+ALTER TABLE documents DISABLE ROW LEVEL SECURITY;
+"""
+related = ["row-security-without-policy", "integrity-checks-off"]
+
+[[row-security-off.steps]]
+text = "If a policy is in the way, change that policy."
+sql = """
+ALTER POLICY documents_of_tenant ON documents
+    USING (tenant_id = current_setting('app.tenant_id')::bigint OR is_public);
+"""
+
+[[row-security-off.steps]]
+text = "If one job needs all rows, give a role of its own the right to see them."
+sql = """
+ALTER ROLE reporting BYPASSRLS;
+"""
+
+[[row-security-off.steps]]
+text = "If the table should be open to everybody, check first who has access to it, then accept the finding with a comment."
+
+[timeout-cancels-build]
+group = "fail"
+title = "Timeouts and CREATE INDEX CONCURRENTLY"
+description = "A statement_timeout or lock_timeout cancels CREATE INDEX CONCURRENTLY and leaves an invalid index. How to set timeouts for index builds."
+lead = "A concurrent build takes long and waits for every older transaction. When a timeout ends it, an index stays behind that costs time on every write and is never used."
+dialect = "postgresql"
+risky = """
+SET statement_timeout = '30s';
+CREATE INDEX CONCURRENTLY orders_customer_id ON orders (customer_id);
+"""
+related = ["invalid-index-kept", "create-index-not-concurrent", "missing-lock-timeout"]
+
+[[timeout-cancels-build.steps]]
+text = "Turn both timeouts off for the build. Other queries do not wait for it, so there is nothing to protect."
+sql = """
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+CREATE INDEX CONCURRENTLY orders_customer_id ON orders (customer_id);
+"""
+
+[[timeout-cancels-build.steps]]
+text = "If a build was cancelled, drop what is left before you try again."
+sql = """
+DROP INDEX CONCURRENTLY IF EXISTS orders_customer_id;
+"""
+
+[unused-ignore]
+group = "fail"
+title = "A comment that ignores nothing"
+description = "An altermath:ignore comment with a wrong or outdated rule name has no effect. How to write the comment, and where to put it."
+lead = "A comment that hides a finding should not outlive it. When the rule in the comment reports nothing, the comment is probably misspelled, in the wrong place or no longer needed."
+dialect = "postgresql"
+risky = """
+-- altermath:ignore drop-colum
+ALTER TABLE users DROP COLUMN nickname;
+"""
+related = ["unparsed-statement"]
+
+[[unused-ignore.steps]]
+text = "Write the name of the rule as it appears in the finding, on the line before the statement. Say why after two dashes."
+sql = """
+-- altermath:ignore drop-column -- unused since version 4.2
+ALTER TABLE users DROP COLUMN nickname;
+"""
+
+[[unused-ignore.steps]]
+text = "For all statements of a file, use `altermath:ignore-file`."
+sql = """
+-- altermath:ignore-file drop-column
+ALTER TABLE users DROP COLUMN nickname;
+ALTER TABLE users DROP COLUMN avatar;
+"""
+
+[[unused-ignore.steps]]
+text = "If the statement is no longer risky, remove the comment."

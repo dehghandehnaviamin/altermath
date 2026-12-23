@@ -75,7 +75,7 @@ Migrations that are missing here are welcome, above all those that Altermath jud
 | [other-engine](mysql/other-engine.sql) | The table is copied and loses transactions. | blocks writes (0.9 s) | blocks writes (0.9 s) | `table-rewrite` High |
 | [partition-by](mysql/partition-by.sql) | The rows move to the new partitions. | blocks writes (0.9 s) | blocks writes (0.6 s) | `table-rewrite` High |
 | [prepared-drop-column](mysql/prepared-drop-column.sql) | The statement is chosen when the migration runs. | loses rows or values | loses rows or values | `drop-column` Critical |
-| [procedure-that-deletes](mysql/procedure-that-deletes.sql) | The DELETE is inside a procedure. | loses rows or values | loses rows or values | `unparsed-statement` High |
+| [procedure-that-deletes](mysql/procedure-that-deletes.sql) | The DELETE is inside a procedure. | loses rows or values | loses rows or values | `delete-without-where` Critical |
 | [reference-on-new-column](mysql/reference-on-new-column.sql) | MySQL ignores the reference, MariaDB adds a foreign key. | safe | blocks writes (1.1 s) | MySQL: nothing<br>MariaDB: `add-foreign-key` High |
 | [remove-partitioning](mysql/remove-partitioning.sql) | The rows move back to one table. | blocks writes (0.5 s) | blocks writes (0.3 s) | `table-rewrite` High |
 | [rename-column](mysql/rename-column.sql) | Running code still uses the old name. | breaks running code | breaks running code | `rename-column` High |

@@ -5,7 +5,7 @@
 It reads migration files and reports data loss, long locks, statements that break the running application, and changes that are hard to undo. It explains each problem, suggests a safer way, works offline and never connects to a database.
 
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite
-- **Rules:** [about 40](https://altermath.bitcave.cloud/#rules), each with an example and a safer way
+- **Rules:** [more than 40](https://altermath.bitcave.cloud/#rules), each with an example and a safer way
 - **CI:** exit codes, a GitHub Action, SARIF, and annotations on the lines with findings
 - **Reports:** terminal, interactive TUI, HTML, Markdown, JSON, CSV and SARIF
 - **More:** rollback SQL, zero-downtime analysis and schema comparison
@@ -84,27 +84,16 @@ Findings (3)
     fail-on: high
 ```
 
+In a pull request or push, only the migrations that it adds are checked, since old ones cannot be changed any more. The older files under `paths` are read to learn what the tables look like. `files: all` checks everything.
+
 Set `sarif-file` and upload the file with `github/codeql-action/upload-sarif` to see the findings under code scanning. [action.yml](action.yml) lists all inputs. Name a full version as above: betas do not count as the latest release.
 
-In a project with existing migrations, pass only the new files, since old ones cannot be changed any more. In a pull request:
+### Other CI systems
 
-```yaml
-- uses: actions/checkout@v7
-  with:
-    fetch-depth: 0
-- id: new
-  shell: bash
-  run: |
-    {
-      echo "files<<END_OF_FILES"
-      git -c core.quotePath=false diff --name-only --diff-filter=A \
-        "origin/$GITHUB_BASE_REF...HEAD" -- 'migrations/*.sql'
-      echo "END_OF_FILES"
-    } >> "$GITHUB_OUTPUT"
-- if: steps.new.outputs.files != ''
-  uses: dehghandehnaviamin/altermath@v1.0.0-beta.6
-  with:
-    paths: ${{ steps.new.outputs.files }}
+`--since` takes the branch or commit to compare with, and needs its history in the checkout:
+
+```bash
+altermath ci --since origin/main migrations/
 ```
 
 ### Django
@@ -121,7 +110,37 @@ The hook uses the `altermath` on your `PATH`:
   hooks:
     - id: altermath
       files: ^migrations/
+      args: [--history=migrations]
 ```
+
+`--history` names the directory with the earlier migrations, so that the types of columns are known.
+
+## Ignoring a finding
+
+A comment before a statement, or at the end of its line, accepts a risk that you have checked:
+
+```sql
+-- altermath:ignore drop-column -- unused since version 4.2
+ALTER TABLE users DROP COLUMN nickname;
+```
+
+Name several [rules](docs/rules.md) with commas between them. The reason after the second `--` is optional. `altermath:ignore-file` does the same for the whole file. A comment that hides nothing is reported as `unused-ignore`, so none is left behind. To turn a rule off everywhere, use `ignore_rules` in the configuration.
+
+## Migration tools
+
+Altermath reads plain SQL files, and knows what these tools add to them:
+
+| Tool | What is understood |
+|------|--------------------|
+| Flyway | Transactions, `.conf` files. Undo files are left out |
+| golang-migrate, sqlx | Transactions, `-- no-transaction`. `.down.sql` files are left out |
+| goose, sql-migrate, dbmate, node-pg-migrate | Transactions and their options. The down part is left out |
+| Diesel | Transactions, `metadata.toml`. `down.sql` files are left out |
+| Drizzle | Transactions |
+| MyBatis | The undo part is left out |
+| Django | The output of `sqlmigrate`, see [above](#django) |
+
+With other tools, such as Prisma, only a `BEGIN` in the file counts as a transaction.
 
 ## Commands
 
@@ -173,12 +192,13 @@ Command-line options take precedence over the file. An invalid file is an error,
 
 ## Limits
 
-- Only the files are read. Table sizes, column types and existing objects are not known, so a rule may report a change that is harmless in your case.
-- A transaction that your migration tool opens around the file is not seen.
-- Statements that cannot be understood, such as `DO` blocks, are reported as `unparsed-statement` for a manual review.
+- Only the files are read. Table sizes are not known, and column types only if the file that creates the table is part of the run, so a rule may report a change that is harmless in your case.
+- SQL that is put together while the migration runs, for example in a `DO` block, is reported as `unparsed-statement` for a manual review.
 - The version of the database is not known. MariaDB 11.2 and newer copy tables without blocking writes, but Altermath reports the lock of earlier versions.
 
 [bench/README.md](bench/README.md) shows what this means in practice: 77 labelled MySQL and MariaDB migrations, checked on real servers, with everything Altermath misses or reports without need.
+
+For PostgreSQL, the migrations of 19 open source projects, 21,595 statements, were run on version 17 and compared with the findings. No table rewrite and no scan under a blocking lock was missed. Of the findings about rewrites, scans and index builds, 85 to 99 percent were confirmed, depending on the rule. The rules were corrected with the same files, so expect a little less for yours.
 
 ## Architecture
 

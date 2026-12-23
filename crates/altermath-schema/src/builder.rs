@@ -1,3 +1,4 @@
+use altermath_parser::words::{scan_words, upper_words, Literals};
 use altermath_parser::ParsedStatement;
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, Ident,
@@ -10,16 +11,241 @@ use crate::model::{Column, Constraint, ConstraintKind, IndexDef, Schema, Table, 
 /// a syntax tree have no effect.
 pub fn build_schema_from_statements(statements: &[ParsedStatement]) -> Schema {
     let mut schema = Schema::default();
-    for statement in statements.iter().filter_map(|s| s.statement.as_ref()) {
-        apply_statement(&mut schema, statement);
+    for parsed in statements {
+        if let Some(statement) = &parsed.statement {
+            apply_statement(&mut schema, statement, !parsed.not_valid);
+        }
     }
     schema
 }
 
-fn apply_statement(schema: &mut Schema, statement: &Statement) {
+impl Schema {
+    /// Replays a statement of a migration that ran earlier. What it leaves
+    /// uncertain is forgotten, so that the rest can be relied on.
+    pub fn replay(&mut self, parsed: &ParsedStatement) {
+        self.note_definition(&parsed.sql);
+        match &parsed.statement {
+            Some(statement) if !parsed.conditional => {
+                apply_statement(self, statement, !parsed.not_valid);
+            }
+            Some(statement) => self.forget(statement),
+            None => {
+                if let Some((name, index)) = unparsed_index(&parsed.sql) {
+                    self.indexes.insert(name, index);
+                } else if let Some((table, constraint)) = validated_constraint(&parsed.sql) {
+                    if let Some(table) = self.tables.get_mut(&table) {
+                        for known in &mut table.constraints {
+                            known.valid |= known.name.as_ref() == Some(&constraint);
+                        }
+                    }
+                } else if !is_harmless(&parsed.sql) {
+                    self.forget_mentioned(&parsed.sql);
+                }
+            }
+        }
+    }
+
+    /// Remembers functions and domains, which decide what a column default or
+    /// a data type costs.
+    fn note_definition(&mut self, sql: &str) {
+        let starts = |word: &str| {
+            let start = sql.get(..word.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(word))
+        };
+        if !starts("CREATE") {
+            return;
+        }
+        let words = scan_words(sql, Literals::Skip);
+        let is = |i: usize, text: &str| {
+            let word = words.get(i);
+            word.is_some_and(|w| w.text.eq_ignore_ascii_case(text))
+        };
+        if is(1, "POLICY") {
+            let on = (2..words.len()).find(|&i| is(i, "ON"));
+            if let Some(table) = on.and_then(|on| words.get(on + 1)) {
+                let name = table.text.strip_prefix("public.").unwrap_or(&table.text);
+                self.policies.insert(name.to_lowercase());
+            }
+            return;
+        }
+        let at = if is(1, "OR") { 3 } else { 1 };
+        let Some(name) = words.get(at + 1) else {
+            return;
+        };
+        let name = name.text.rsplit('.').next().unwrap_or_default();
+        let name = name.to_lowercase();
+        if is(at, "FUNCTION") {
+            self.functions.insert(name, sql.to_string());
+        } else if is(at, "DOMAIN") {
+            self.domains.insert(name, sql.to_string());
+        }
+    }
+
+    /// Forgets what a statement may or may not have changed.
+    fn forget(&mut self, statement: &Statement) {
+        match statement {
+            Statement::AlterTable {
+                name, operations, ..
+            } => {
+                let table = table_key(name);
+                for operation in operations {
+                    use AlterTableOperation as Op;
+                    let column = match operation {
+                        // The same with and without the change.
+                        Op::AlterColumn {
+                            column_name,
+                            op: AlterColumnOperation::SetDataType { data_type, .. },
+                        } if self.has_type(&table, column_name, data_type) => continue,
+                        // Constraints that are not known have no effect here.
+                        Op::AddConstraint(TableConstraint::PrimaryKey { .. }) => None,
+                        Op::AddConstraint(_) => continue,
+                        Op::AddColumn { column_def, .. } => Some(&column_def.name),
+                        Op::DropColumn { column_name, .. }
+                        | Op::AlterColumn { column_name, .. } => Some(column_name),
+                        _ => None,
+                    };
+                    match (column, self.tables.get_mut(&table)) {
+                        (Some(column), Some(table)) => {
+                            table.columns.shift_remove(&column_key(column));
+                        }
+                        (None, Some(_)) => {
+                            self.tables.shift_remove(&table);
+                        }
+                        (_, None) => {}
+                    }
+                }
+            }
+            Statement::CreateTable(create) => {
+                self.tables.shift_remove(&table_key(&create.name));
+            }
+            Statement::Drop {
+                object_type: ObjectType::Table,
+                names,
+                ..
+            } => {
+                for name in names {
+                    self.tables.shift_remove(&table_key(name));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn has_type(&self, table: &str, column: &Ident, data_type: &DataType) -> bool {
+        let table = self.tables.get(table);
+        let known = table.and_then(|table| table.columns.get(&column_key(column)));
+        known.is_some_and(|known| known.data_type == canonical_type(data_type))
+    }
+
+    /// Forgets every table that a statement names.
+    fn forget_mentioned(&mut self, sql: &str) {
+        if self.tables.is_empty() {
+            return;
+        }
+        for word in scan_words(sql, Literals::Include) {
+            let name = word.text.strip_prefix("public.").unwrap_or(&word.text);
+            if self.tables.shift_remove(name).is_none() {
+                self.tables.shift_remove(&name.to_lowercase());
+            }
+        }
+    }
+}
+
+/// Statements that leave tables as they are, although the parser does not know
+/// them.
+fn is_harmless(sql: &str) -> bool {
+    let words = upper_words(sql, Literals::Skip);
+    let is =
+        |i: usize, options: &[&str]| words.get(i).is_some_and(|w| options.contains(&w.as_str()));
+    is(
+        0,
+        &[
+            "COMMENT", "GRANT", "REVOKE", "INSERT", "UPDATE", "DELETE", "ANALYZE", "REINDEX", "SET",
+        ],
+    ) || (is(0, &["ALTER", "CREATE", "DROP"])
+        && !is(1, &["TABLE", "TYPE", "DOMAIN", "SCHEMA", "IGNORE"]))
+        || (is(0, &["ALTER"]) && is(1, &["TABLE"]) && keeps_columns(&words))
+}
+
+/// Whether the action of `ALTER TABLE` is about storage, triggers or when a
+/// constraint is checked.
+fn keeps_columns(words: &[String]) -> bool {
+    let is =
+        |i: usize, options: &[&str]| words.get(i).is_some_and(|w| options.contains(&w.as_str()));
+    let mut action = 3;
+    if is(2, &["IF"]) {
+        action += 2;
+    }
+    if is(action - 1, &["ONLY"]) {
+        action += 1;
+    }
+    let options = [
+        "CLUSTER", "DISABLE", "ENABLE", "FORCE", "NO", "OWNER", "REPLICA", "RESET", "SET",
+    ];
+    (is(action, &options) && !is(action + 1, &["SCHEMA"]))
+        || (is(action, &["ALTER"])
+            && (is(action + 1, &["CONSTRAINT"])
+                || words
+                    .windows(2)
+                    .any(|w| w[0] == "SET" && ["STATISTICS", "STORAGE"].contains(&w[1].as_str()))))
+}
+
+/// The name, table and first column of `CREATE INDEX`, if the parser does not
+/// know a part of it.
+fn unparsed_index(sql: &str) -> Option<(String, IndexDef)> {
+    let words = scan_words(sql, Literals::Skip);
+    let find = |text: &str, from: usize| {
+        (from..words.len())
+            .find(|&i| words[i].depth == 0 && words[i].text.eq_ignore_ascii_case(text))
+    };
+    if !words.first()?.text.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    let index = find("INDEX", 1).filter(|&at| at < 3)?;
+    let on = find("ON", index)?;
+    let table = words[on + 1..]
+        .iter()
+        .find(|w| !w.text.eq_ignore_ascii_case("ONLY"))?;
+    let column = words[on + 1..].iter().find(|w| w.depth == 1)?;
+    let filter = find("WHERE", on).map(|at| sql[words[at].end..].trim().to_string());
+    let name = &words[on - 1].text;
+    let table = table.text.strip_prefix("public.").unwrap_or(&table.text);
+    Some((
+        name.clone(),
+        IndexDef {
+            table: table.to_string(),
+            columns: vec![column.text.clone()],
+            unique: words[1].text.eq_ignore_ascii_case("UNIQUE"),
+            method: None,
+            filter,
+        },
+    ))
+}
+
+/// `ALTER TABLE a VALIDATE CONSTRAINT c`, as table and name.
+fn validated_constraint(sql: &str) -> Option<(String, String)> {
+    let words = scan_words(sql, Literals::Skip);
+    let at = words
+        .iter()
+        .position(|w| w.text.eq_ignore_ascii_case("VALIDATE"))?;
+    let key = |i: usize| {
+        let word = words.get(i)?;
+        let quoted = sql[word.start..word.end].contains('"');
+        let name = word.text.strip_prefix("public.").unwrap_or(&word.text);
+        Some(if quoted {
+            name.to_string()
+        } else {
+            name.to_lowercase()
+        })
+    };
+    let is_constraint = words.get(at + 1)?.text.eq_ignore_ascii_case("CONSTRAINT");
+    is_constraint.then_some((key(at.checked_sub(1)?)?, key(at + 2)?))
+}
+
+fn apply_statement(schema: &mut Schema, statement: &Statement, valid: bool) {
     match statement {
         Statement::CreateTable(create) => {
-            let name = object_name(&create.name);
+            let name = table_key(&create.name);
             if create.if_not_exists && schema.tables.contains_key(&name) {
                 return;
             }
@@ -35,21 +261,21 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
         Statement::AlterTable {
             name, operations, ..
         } => {
-            let mut name = object_name(name);
+            let mut name = table_key(name);
             for operation in operations {
                 if let AlterTableOperation::RenameTable { table_name } = operation {
-                    let new_name = object_name(table_name);
+                    let new_name = table_key(table_name);
                     rename_table(schema, &name, &new_name);
                     name = new_name;
                 } else {
-                    alter_table(schema, &name, operation);
+                    alter_table(schema, &name, operation, valid);
                 }
             }
         }
         Statement::Drop {
             object_type, names, ..
         } => {
-            for name in names.iter().map(object_name) {
+            for name in names.iter().map(table_key) {
                 match object_type {
                     ObjectType::Table => {
                         schema.tables.shift_remove(&name);
@@ -66,12 +292,12 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
             }
         }
         Statement::CreateIndex(create) => {
-            let table = object_name(&create.table_name);
+            let table = table_key(&create.table_name);
             let columns: Vec<String> = create.columns.iter().map(ToString::to_string).collect();
             let name = create
                 .name
                 .as_ref()
-                .map_or_else(|| format!("{table}_{}_idx", columns.join("_")), object_name);
+                .map_or_else(|| format!("{table}_{}_idx", columns.join("_")), table_key);
             schema.indexes.insert(
                 name,
                 IndexDef {
@@ -90,7 +316,7 @@ fn apply_statement(schema: &mut Schema, statement: &Statement) {
             ..
         } => {
             schema.views.insert(
-                object_name(name),
+                table_key(name),
                 ViewDef {
                     definition: query.to_string(),
                     materialized: *materialized,
@@ -112,13 +338,18 @@ fn rename_table(schema: &mut Schema, old: &str, new: &str) {
     }
 }
 
-fn alter_table(schema: &mut Schema, name: &str, operation: &AlterTableOperation) {
+fn alter_table(schema: &mut Schema, name: &str, operation: &AlterTableOperation, valid: bool) {
     use AlterTableOperation as Op;
 
     let Some(table) = schema.tables.get_mut(name) else {
         return;
     };
     match operation {
+        Op::AddColumn {
+            column_def,
+            if_not_exists: true,
+            ..
+        } if table.columns.contains_key(&identifier(&column_def.name)) => {}
         Op::AddColumn { column_def, .. } => add_column(table, column_def),
         Op::DropColumn { column_name, .. } => {
             let column = identifier(column_name);
@@ -175,7 +406,13 @@ fn alter_table(schema: &mut Schema, name: &str, operation: &AlterTableOperation)
                 .columns
                 .insert(new_name, column(data_type, options.iter()));
         }
-        Op::AddConstraint(constraint) => add_constraint(table, constraint),
+        Op::AddConstraint(constraint) => {
+            let before = table.constraints.len();
+            add_constraint(table, constraint);
+            for constraint in &mut table.constraints[before..] {
+                constraint.valid = valid;
+            }
+        }
         Op::DropConstraint {
             name: constraint, ..
         } => {
@@ -231,6 +468,7 @@ fn add_column(table: &mut Table, definition: &ColumnDef) {
             kind,
             columns: vec![name.clone()],
             details,
+            valid: true,
         });
     }
     table
@@ -293,6 +531,7 @@ fn add_constraint(table: &mut Table, constraint: &TableConstraint) {
         kind,
         columns: columns.iter().map(identifier).collect(),
         details,
+        valid: true,
     });
 }
 
@@ -302,17 +541,28 @@ fn push_check(table: &mut Table, name: Option<&Ident>, expr: &Expr) {
         kind: ConstraintKind::Check,
         columns: Vec::new(),
         details: format!("({expr})"),
+        valid: true,
     });
 }
 
 fn reference(table: &ObjectName, columns: &[Ident]) -> String {
     let columns: Vec<String> = columns.iter().map(identifier).collect();
-    format!("REFERENCES {} ({})", object_name(table), columns.join(", "))
+    format!("REFERENCES {} ({})", table_key(table), columns.join(", "))
 }
 
-fn object_name(name: &ObjectName) -> String {
+/// The name of a table as it is used in a [`Schema`]. `public` is left out,
+/// since it is where tables are by default.
+pub fn table_key(name: &ObjectName) -> String {
     let parts: Vec<String> = name.0.iter().map(identifier).collect();
-    parts.join(".")
+    match parts.as_slice() {
+        [schema, name] if schema == "public" => name.clone(),
+        parts => parts.join("."),
+    }
+}
+
+/// The name of a column as it is used in a [`Schema`].
+pub fn column_key(name: &Ident) -> String {
+    identifier(name)
 }
 
 /// Unquoted identifiers ignore case.
@@ -325,7 +575,7 @@ fn identifier(ident: &Ident) -> String {
 }
 
 /// Spells synonyms of a type the same way.
-fn canonical_type(data_type: &DataType) -> String {
+pub fn canonical_type(data_type: &DataType) -> String {
     let text = data_type.to_string().to_lowercase();
     let (name, arguments) = match text.find('(') {
         Some(at) => (text[..at].trim_end(), &text[at..]),

@@ -8,8 +8,10 @@ use altermath_parser::words::{upper_words, Literals};
 use altermath_parser::{MigrationInput, ParsedStatement};
 use altermath_risk::RiskEngine;
 use altermath_schema::{
-    build_schema_from_statements, diff_schemas, SchemaChange, SchemaChangeKind,
+    build_schema_from_statements, diff_schemas, Schema, SchemaChange, SchemaChangeKind,
 };
+
+use crate::ignores;
 
 pub struct AnalysisPipeline {
     config: Config,
@@ -21,8 +23,18 @@ impl AnalysisPipeline {
     }
 
     pub fn analyze(&self, input: &MigrationInput) -> Result<AnalysisReport> {
+        self.analyze_after(&mut Schema::default(), input)
+    }
+
+    /// Analyzes migrations that run on a database with the given schema, and
+    /// adds what they change to it.
+    pub fn analyze_after(
+        &self,
+        known: &mut Schema,
+        input: &MigrationInput,
+    ) -> Result<AnalysisReport> {
         let findings = RiskEngine::new(input.database, self.config.rules.clone())
-            .analyze_statements(&input.statements);
+            .analyze_after(known, &input.statements);
         self.report(input, findings)
     }
 
@@ -60,6 +72,7 @@ impl AnalysisPipeline {
 
     /// Applies the configuration to the findings and derives everything else.
     fn report(&self, input: &MigrationInput, mut findings: Vec<Finding>) -> Result<AnalysisReport> {
+        let ignored = ignores::apply(input, &mut findings, &self.config.rules);
         self.config.rules.apply(&mut findings)?;
         assign_ids(&mut findings);
 
@@ -85,6 +98,7 @@ impl AnalysisPipeline {
             &findings,
         );
         report.findings = findings;
+        report.statistics.ignored_count = ignored;
         report.compute_statistics();
         Ok(report)
     }

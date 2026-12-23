@@ -11,4 +11,6 @@ rust-version.workspace = true
 [dependencies]
 altermath-core = { workspace = true }
 altermath-parser = { workspace = true }
+altermath-schema = { workspace = true }
+indexmap = { workspace = true }
 sqlparser = { workspace = true }

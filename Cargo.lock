@@ -18,6 +18,7 @@ dependencies = [
  "altermath-html",
  "altermath-parser",
  "altermath-report",
+ "altermath-schema",
  "altermath-terminal",
  "altermath-theme",
  "anyhow",
@@ -96,6 +97,8 @@ version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "altermath-parser",
+ "altermath-schema",
+ "indexmap",
  "sqlparser",
 ]
 

@@ -4,8 +4,10 @@
 //! else is reported as `unparsed-statement`, never passed over in silence.
 
 use altermath_core::{Finding, RiskCategory, RollbackDifficulty, Severity};
-use altermath_parser::words::{contains_phrase, scan_words, upper_words, Literals};
+use altermath_parser::words::{contains_phrase, mentions, scan_words, upper_words, Literals};
 use altermath_parser::{is_missing_sql, ParsedStatement};
+
+use altermath_schema::model::ConstraintKind;
 
 use crate::scope::{NewIndex, Scope};
 use crate::session::setting;
@@ -114,8 +116,9 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
         .iter()
         .chain([["ALTER", "IGNORE"].as_slice()].iter())
         .any(|p| contains_phrase(&words, p));
-    let dynamic = matches!(text.upper.first().map(String::as_str), Some("EXECUTE"))
-        && text.is(1, "IMMEDIATE");
+    // In a block, EXECUTE runs a text and not a prepared statement.
+    let block = parsed.block.is_some() && !scope.mysql();
+    let dynamic = text.is(0, "EXECUTE") && (block || text.is(1, "IMMEDIATE"));
     if known && !destructive && !dynamic {
         return Vec::new();
     }
@@ -196,6 +199,8 @@ fn unparsed(
 pub(crate) struct Text {
     pub upper: Vec<String>,
     pub names: Vec<String>,
+    /// How many parentheses are open around each word.
+    depths: Vec<usize>,
     /// Where each word ends in the source.
     ends: Vec<usize>,
 }
@@ -206,6 +211,7 @@ impl Text {
         Self {
             upper: words.iter().map(|w| w.text.to_uppercase()).collect(),
             ends: words.iter().map(|w| w.end).collect(),
+            depths: words.iter().map(|w| w.depth).collect(),
             names: words.into_iter().map(|w| w.text).collect(),
         }
     }
@@ -225,6 +231,12 @@ impl Text {
 
     pub fn has(&self, word: &str) -> bool {
         self.upper.iter().any(|w| w == word)
+    }
+
+    /// Whether a `WHERE` belongs to the statement and not to a query in it.
+    pub fn has_condition(&self) -> bool {
+        let mut words = self.upper.iter().zip(&self.depths);
+        words.any(|(w, depth)| w == "WHERE" && Some(depth) == self.depths.first())
     }
 
     pub fn position(&self, word: &str) -> Option<usize> {
@@ -267,11 +279,13 @@ fn recognize(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec
                     .collect(),
             )
         }
-        "DELETE" if text.is(1, "FROM") && !text.has("WHERE") => {
+        "WITH" => Some(with(scope, &parsed.sql)),
+        "SELECT" | "VALUES" if !is_destructive(&parsed.sql, Literals::Include) => Some(Vec::new()),
+        "DELETE" if text.is(1, "FROM") && !text.has_condition() => {
             let at = text.skip(2, &[&["ONLY"]]);
             Some(vec![scope.delete_all(text.name(at))])
         }
-        "UPDATE" if !text.has("WHERE") => {
+        "UPDATE" if !text.has_condition() => {
             let at = text.skip(1, &[&["ONLY"]]);
             Some(vec![scope.update_all(text.name(at))])
         }
@@ -325,6 +339,63 @@ fn recognize(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec
     }
 }
 
+fn is_destructive(sql: &str, literals: Literals) -> bool {
+    let words = upper_words(sql, literals);
+    DESTRUCTIVE.iter().any(|p| contains_phrase(&words, p))
+}
+
+/// `WITH`, which is as risky as the statements it is made of.
+fn with(scope: &Scope, sql: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for part in parts_of_with(sql) {
+        let text = Text::of(part);
+        let deletes = text.is(0, "DELETE");
+        if !deletes && !text.is(0, "UPDATE") {
+            continue;
+        }
+        let table = text.skip(1, &[&["FROM"], &["ONLY"]]);
+        let table = text.name(table);
+        // A join also limits the rows.
+        let limited = text.has_condition() || text.has("JOIN");
+        if !limited && !scope.file.is_new(table) {
+            findings.push(if deletes {
+                scope.delete_all(table)
+            } else {
+                scope.update_all(table)
+            });
+        }
+    }
+    findings
+}
+
+/// The statements in `WITH a AS (DELETE ...) UPDATE ...`.
+pub(crate) fn parts_of_with(sql: &str) -> Vec<&str> {
+    let words = scan_words(sql, Literals::Skip);
+    let is = |i: usize, options: &[&str]| {
+        let word = words.get(i);
+        word.is_some_and(|w| options.iter().any(|o| w.text.eq_ignore_ascii_case(o)))
+    };
+    let mut parts = Vec::new();
+    for at in 1..words.len() {
+        let depth = words[at].depth;
+        let starts = is(
+            at,
+            &["DELETE", "INSERT", "MERGE", "SELECT", "UPDATE", "VALUES"],
+        ) && (depth == 0 || (depth == 1 && is(at - 1, &["AS", "MATERIALIZED"])));
+        if !starts {
+            continue;
+        }
+        let inside = words[at..].iter().take_while(|w| w.depth >= depth);
+        let end = inside.last().map_or(sql.len(), |w| w.end);
+        parts.push(&sql[words[at].start..end]);
+        // The main statement comes last.
+        if depth == 0 {
+            break;
+        }
+    }
+    parts
+}
+
 /// `SET` that turns foreign keys off.
 fn checks_turned_off(scope: &Scope, sql: &str) -> Option<Finding> {
     if !scope.file.outline.changes_after(scope.file.position) {
@@ -349,6 +420,9 @@ fn checks_turned_off(scope: &Scope, sql: &str) -> Option<Finding> {
 pub(crate) fn not_null_constraint(
     parsed: &ParsedStatement,
 ) -> Option<(String, Option<String>, String)> {
+    if !mentions(&parsed.sql, "NOT") {
+        return None;
+    }
     let text = Text::of(&parsed.sql);
     if !text.starts(0, &["ALTER", "TABLE"]) {
         return None;
@@ -370,6 +444,9 @@ pub(crate) fn not_null_constraint(
 
 /// `ALTER TABLE a VALIDATE CONSTRAINT c`, as table and name.
 pub(crate) fn validated_constraint(parsed: &ParsedStatement) -> Option<(String, String)> {
+    if !mentions(&parsed.sql, "VALIDATE") {
+        return None;
+    }
     let text = Text::of(&parsed.sql);
     let at = text.position("VALIDATE").filter(|&at| at > 2)?;
     (text.starts(0, &["ALTER", "TABLE"]) && text.is(at + 1, "CONSTRAINT"))
@@ -510,7 +587,9 @@ fn alter(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<Vec<Fin
 
 fn alter_type(scope: &Scope, text: &Text) -> Vec<Finding> {
     let name = text.name(2);
-    if scope.file.is_new(name) {
+    // Another type takes its place.
+    let replaced = scope.file.outline.type_returns(name, scope.file.position);
+    if scope.file.is_new(name) || (text.starts(3, &["RENAME", "TO"]) && replaced) {
         return Vec::new();
     }
     if contains_phrase(&text.upper, &["ADD", "VALUE"]) {
@@ -590,10 +669,14 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
         }
         // MySQL: DROP FOREIGN KEY fk, DROP CHECK c, DROP INDEX i
         "DROP" if is(&["DROP", "FOREIGN", "KEY"]) => {
-            vec![scope.drop_constraint(table, text.name(action + 3), false)]
+            let kind = Some(ConstraintKind::ForeignKey);
+            let dropped = scope.drop_constraint(table, text.name(action + 3), kind);
+            dropped.into_iter().collect()
         }
         "DROP" if is(&["DROP", "CHECK"]) => {
-            vec![scope.drop_constraint(table, text.name(action + 2), false)]
+            let kind = Some(ConstraintKind::Check);
+            let dropped = scope.drop_constraint(table, text.name(action + 2), kind);
+            dropped.into_iter().collect()
         }
         "DROP" if is(&["DROP", "INDEX"]) || is(&["DROP", "KEY"]) => {
             scope.drop_index(text.name(action + 2), false, false)
@@ -619,12 +702,22 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
         "ADD" => match not_null_constraint(parsed) {
             Some(_) if parsed.not_valid => Vec::new(),
             Some((_, _, column)) => vec![scope.set_not_null(table, &column)],
-            None if contains_phrase(&text.upper, &["USING", "INDEX"]) => Vec::new(),
+            None if contains_phrase(&text.upper, &["USING", "INDEX"]) => {
+                key_from_index(scope, text, table)
+            }
             None if text.has("EXCLUDE") => {
                 vec![scope.unique_constraint(table, "EXCLUDE constraint")]
             }
             None => return None,
         },
+        // When the constraint is checked does not matter for existing rows.
+        "ALTER" if is(&["ALTER", "CONSTRAINT"]) => {
+            let enforced = text.position("ENFORCED");
+            if enforced.is_some_and(|at| !text.is(at - 1, "NOT")) {
+                return None;
+            }
+            Vec::new()
+        }
         "ALTER" => {
             let column = text.skip(action + 1, &[&["COLUMN"]]);
             let change = column + 1;
@@ -650,6 +743,28 @@ fn alter_table(scope: &Scope, text: &Text, parsed: &ParsedStatement) -> Option<V
         _ => return None,
     };
     Some(findings)
+}
+
+/// `ADD PRIMARY KEY USING INDEX i`, which also makes the columns NOT NULL.
+fn key_from_index(scope: &Scope, text: &Text, table: &str) -> Vec<Finding> {
+    let index = text.position("INDEX").map_or("", |at| text.name(at + 1));
+    let known = |name: &str| name.strip_prefix("public.").unwrap_or(name).to_string();
+    let columns = scope.known.tables.get(&known(table)).map(|t| &t.columns);
+    let (Some(columns), Some(index), true) = (
+        columns,
+        scope.known.indexes.get(&known(index)),
+        text.has("PRIMARY"),
+    ) else {
+        return Vec::new();
+    };
+    let names = index.columns.iter().map(|name| name.trim_matches('"'));
+    names
+        .filter(|name| {
+            let key = (table.to_string(), name.to_string());
+            columns.get(*name).is_some_and(|c| c.nullable) && !scope.file.proven.contains(&key)
+        })
+        .map(|name| scope.set_not_null(table, name))
+        .collect()
 }
 
 /// Whether the file creates the table and copies no rows to it.

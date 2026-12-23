@@ -53,6 +53,7 @@ ACCESS = {
     "None beyond the DROP itself": None,
     "None beyond the statement itself": None,
     "None, the statement fails": None,
+    "None": None,
     "Unknown": None,
 }
 ACCESS_TEXT = {"open": "continue", "brief": "wait for a moment", "blocked": "wait until it is done"}
@@ -351,7 +352,7 @@ def rule_page(name, page, doc, finding, pages, version):
 <h2>Check your own migrations</h2>
 <p>Altermath reads the SQL files and never connects to a database.</p>
 {shell_block(f"altermath {dialect_option}analyze migrations/", "Command")}
-<p><a href="{up}#install">Install it or add it to GitHub Actions</a>. If the rule does not suit your project, turn it off in <code>altermath.toml</code>:</p>
+<p><a href="{up}#install">Install it or add it to GitHub Actions</a>. To accept one finding, <a href="{up}#ignore">put a comment before the statement</a>. If the rule does not suit your project, turn it off in <code>altermath.toml</code>:</p>
 {shell_block(f'[rules]{chr(10)}ignore_rules = ["{name}"]', "Configuration")}
 </section>
 
@@ -434,7 +435,7 @@ def django_page(tool, version):
     )
 
 
-def home_page(pages, docs, results, version):
+def home_page(tool, pages, docs, results, version):
     groups = []
     for key, (title, text) in GROUPS.items():
         rows = []
@@ -456,6 +457,9 @@ def home_page(pages, docs, results, version):
     paths: migrations
     dialect: postgresql
     fail-on: high"""
+    accepted = "-- altermath:ignore drop-column -- unused since version 4.2\nALTER TABLE users DROP COLUMN nickname;"
+    if left := tool.analyze(accepted, "postgresql"):
+        fail(f"the comment on the start page does not hide {[f['rule_id'] for f in left]}")
     body = f"""<div class="hero">
 <div>
 <h1>Find risky SQL migrations before they reach production</h1>
@@ -480,7 +484,14 @@ def home_page(pages, docs, results, version):
 <h3>GitHub Actions</h3>
 <p>The job fails when a migration is riskier than you allow, and the findings appear on the lines of the pull request.</p>
 {shell_block(workflow, "Workflow steps")}
-<p>In a project with existing migrations, check only the new files. The <a href="{REPO}#github-actions">README</a> shows how, and lists all settings. For Django, <a href="guides/django/">this guide</a> has a complete workflow.</p>
+<p>In a pull request, only its new migrations are checked. The older ones tell Altermath what the tables look like. The <a href="{REPO}#github-actions">README</a> lists all settings. For Django, <a href="guides/django/">this guide</a> has a complete workflow.</p>
+</section>
+
+<section id="ignore">
+<h2>Accept a finding</h2>
+<p>A comment before a statement accepts a risk that you have checked. It stays next to the SQL, with the reason:</p>
+{sql_block(accepted, "A comment that ignores a finding")}
+<p>A comment that hides nothing is <a href="rules/unused-ignore/">reported</a>. To turn a rule off for the whole project, list it under <code>ignore_rules</code> in <code>altermath.toml</code>.</p>
 </section>
 
 <section id="rules">
@@ -548,7 +559,7 @@ def main():
     tool = Tool(args.tool.resolve(), version)
     results = check(tool, pages, docs)
 
-    files = {"": home_page(pages, docs, results, version), "rules/schema-diff/": diff_page(tool, diff_docs)}
+    files = {"": home_page(tool, pages, docs, results, version), "rules/schema-diff/": diff_page(tool, diff_docs)}
     files["guides/django/"] = django_page(tool, version)
     for name, page in pages.items():
         files[f"rules/{name}/"] = rule_page(name, page, docs[name], results[name], pages, version)

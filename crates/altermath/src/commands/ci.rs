@@ -5,27 +5,50 @@ use altermath_core::{AnalysisReport, Config, DeploymentRecommendation, Finding, 
 use altermath_engine::AnalysisPipeline;
 use altermath_report::to_sarif;
 
-use crate::commands::{load_path, write_file};
+use crate::cli::Scope;
+use crate::commands::scope::{select, Selection};
+use crate::commands::write_file;
 
 /// Checks every path on its own and returns whether all of them pass.
-pub fn run(config: &Config, paths: &[PathBuf], sarif_path: Option<&Path>) -> anyhow::Result<bool> {
+pub fn run(
+    config: &Config,
+    paths: &[PathBuf],
+    scope: &Scope,
+    sarif_path: Option<&Path>,
+) -> anyhow::Result<bool> {
     let database = config.database.kind();
     let threshold: Severity = config.ci.fail_on.parse().map_err(anyhow::Error::msg)?;
     let pipeline = AnalysisPipeline::new(config.clone());
 
     // Analyze everything first, so an unreadable path fails before any output.
-    let reports = paths
-        .iter()
-        .map(|path| Ok(pipeline.analyze(&load_path(path, database)?)?))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let Selection {
+        inputs,
+        mut known,
+        in_sequence,
+    } = select(paths, scope, database)?;
+    let mut reports = Vec::with_capacity(inputs.len());
+    for (_, input) in &inputs {
+        reports.push(if in_sequence {
+            pipeline.analyze_after(&mut known, input)?
+        } else {
+            pipeline.analyze_after(&mut known.clone(), input)?
+        });
+    }
     if let Some(path) = sarif_path {
         write_file(path, &to_sarif(&reports)?)?;
     }
 
+    if let (Some(commit), true) = (&scope.since, reports.is_empty()) {
+        println!("No new migrations since {commit}");
+    }
     let mut passed = true;
-    for (path, report) in paths.iter().zip(&reports) {
+    for ((path, _), report) in inputs.iter().zip(&reports) {
+        let ignored = match report.statistics.ignored_count {
+            0 => String::new(),
+            count => format!(", {count} ignored by comments"),
+        };
         println!(
-            "{}: {} — safety score {} — {} finding(s)",
+            "{}: {} — safety score {} — {} finding(s){ignored}",
             path.display(),
             report.deployment_recommendation.as_str(),
             report.score.overall,

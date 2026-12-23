@@ -78,6 +78,7 @@ jobs:
         uses: ./
         with:
           paths: fixtures/safe
+          files: all
           version: source
       - name: Unsafe migrations fail
         id: unsafe
@@ -87,6 +88,7 @@ jobs:
           paths: |
             fixtures/safe
             fixtures/unsafe
+          files: all
           sarif-file: results.sarif
           version: source
       - name: Check the outcome
@@ -95,3 +97,23 @@ jobs:
         run: |
           test "$OUTCOME" = failure
           jq -e '.runs[0].results | length > 0' results.sarif
+      - name: Old migrations do not count
+        uses: ./
+        with:
+          paths: fixtures/unsafe
+          version: source
+      - name: Add a migration
+        run: echo 'DROP TABLE users;' > fixtures/unsafe/999_new.sql
+      - name: New migrations do
+        id: new
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: fixtures/unsafe
+          version: source
+      - name: Check the outcome
+        env:
+          OUTCOME: ${{ steps.new.outcome }}
+        run: test "$OUTCOME" = failure
+      - name: Find the base of each event
+        run: action/test.sh

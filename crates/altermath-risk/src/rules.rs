@@ -1,31 +1,21 @@
 //! Rules that work on the syntax tree of a statement.
 
 use altermath_core::{DatabaseKind, Finding, RiskCategory, RollbackDifficulty, Severity};
+use altermath_parser::words::{scan_words, upper_words, Literals};
 use altermath_parser::ParsedStatement;
+use altermath_schema::model::{Column, ConstraintKind, Table};
+use altermath_schema::{canonical_type, column_key, table_key};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, AssignmentTarget, BinaryOperator, ColumnDef,
-    ColumnOption, DataType, Expr, FromTable, GeneratedAs, GeneratedExpressionMode, ObjectName,
-    ObjectType, Statement, TableConstraint, TableFactor, TableWithJoins, Value,
+    ColumnOption, DataType, Expr, FromTable, GeneratedAs, GeneratedExpressionMode, Ident,
+    MySQLColumnPosition, ObjectName, ObjectType, Statement, TableConstraint, TableFactor,
+    TableWithJoins, Value,
 };
 
 use crate::fallback;
-use crate::scope::{FileState, NewIndex, Scope};
-
-/// Functions that return a different value for every row, so a column default
-/// that uses them has to be written to each row.
-const VOLATILE_FUNCTIONS: &[&str] = &[
-    "clock_timestamp",
-    "gen_random_uuid",
-    "nextval",
-    "rand",
-    "random",
-    "timeofday",
-    "uuid_generate_v1",
-    "uuid_generate_v1mc",
-    "uuid_generate_v4",
-    "uuidv4",
-    "uuidv7",
-];
+use crate::scope::{without_public, FileState, NewIndex, Scope};
+use crate::types::{self, TypeChange};
+use crate::volatile;
 
 pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
     let Some(statement) = &parsed.statement else {
@@ -112,6 +102,8 @@ pub(crate) fn analyze(scope: &Scope, parsed: &ParsedStatement) -> Vec<Finding> {
             }
             let context = Alter {
                 scope,
+                known: scope.known.tables.get(&table_key(name)),
+                sql: &parsed.sql,
                 table,
                 not_valid: parsed.not_valid,
                 filled: columns_with_default(parsed),
@@ -350,6 +342,9 @@ pub(crate) fn always_true(expr: &Expr) -> bool {
 
 struct Alter<'a> {
     scope: &'a Scope<'a>,
+    /// What earlier statements say about the table.
+    known: Option<&'a Table>,
+    sql: &'a str,
     table: String,
     not_valid: bool,
     /// See [`columns_with_default`], for this statement.
@@ -374,20 +369,33 @@ impl Alter<'_> {
                 .rename_object("TABLE", &self.table, &object_name(table_name))
                 .into_iter()
                 .collect(),
-            Op::AlterColumn { column_name, op } => self.alter_column(&column_name.value, op),
+            Op::AlterColumn { column_name, op } => self.alter_column(column_name, op),
             Op::ModifyColumn {
                 col_name,
                 data_type,
-                ..
-            } => self.redefine_column("MODIFY COLUMN", &col_name.value, data_type),
+                options,
+                column_position,
+            } => self.redefine_column(
+                "MODIFY COLUMN",
+                col_name,
+                data_type,
+                options,
+                column_position,
+            ),
             Op::ChangeColumn {
                 old_name,
                 new_name,
                 data_type,
-                ..
+                options,
+                column_position,
             } => {
-                let mut findings =
-                    self.redefine_column("CHANGE COLUMN", &old_name.value, data_type);
+                let mut findings = self.redefine_column(
+                    "CHANGE COLUMN",
+                    old_name,
+                    data_type,
+                    options,
+                    column_position,
+                );
                 if scope.mysql() && !old_name.value.eq_ignore_ascii_case(&new_name.value) {
                     findings.push(self.rename_column(&old_name.value, &new_name.value));
                 }
@@ -410,10 +418,18 @@ impl Alter<'_> {
             }
             Op::AddConstraint(constraint) => self.add_constraint(constraint),
             Op::DropConstraint { name, .. } if !scope.sqlite() => {
-                vec![scope.drop_constraint(&self.table, &name.value, false)]
+                let kind = self.constraint_kind(name);
+                scope
+                    .drop_constraint(&self.table, &name.value, kind)
+                    .into_iter()
+                    .collect()
             }
             Op::DropPrimaryKey if !scope.sqlite() => {
-                vec![scope.drop_constraint(&self.table, "PRIMARY KEY", true)]
+                let kind = Some(ConstraintKind::PrimaryKey);
+                scope
+                    .drop_constraint(&self.table, "PRIMARY KEY", kind)
+                    .into_iter()
+                    .collect()
             }
             Op::DropConstraint { .. } | Op::DropPrimaryKey => {
                 vec![self.unsupported("DROP CONSTRAINT")]
@@ -422,6 +438,16 @@ impl Alter<'_> {
                 let all = name.value.eq_ignore_ascii_case("ALL");
                 let what = format!("DISABLE TRIGGER {name}");
                 vec![scope.checks_off(&what, all, Some(&self.table))]
+            }
+            Op::DisableRowLevelSecurity => vec![scope.row_security_off(&self.table)],
+            Op::EnableRowLevelSecurity
+                if !scope.file.outline.has_policy(&self.table)
+                    && !scope
+                        .known
+                        .policies
+                        .contains(&without_public(&self.table).to_lowercase()) =>
+            {
+                vec![scope.row_security_without_policy(&self.table)]
             }
             Op::DropPartitions { .. } => vec![scope.drop_partition(&self.table)],
             Op::AttachPartition { .. } => vec![scope.partition_change(&self.table, "ATTACH")],
@@ -448,14 +474,24 @@ impl Alter<'_> {
                 findings.push(self.unsupported("ADD COLUMN with a default that is not constant"));
             }
         } else {
-            let computed = traits.stored || traits.default.is_some_and(is_volatile);
+            let volatile = |expr: &Expr| {
+                let functions = scope.postgres().then_some(&scope.known.functions);
+                volatile::is_volatile(&expr.to_string(), functions)
+            };
+            let checked_type = scope.postgres() && self.has_checked_domain(&definition.data_type);
+            let computed = traits.stored || traits.default.is_some_and(volatile) || checked_type;
             if computed || traits.numbered {
                 findings.push(scope.rewrite(
                     &self.table,
                     &format!("ADD COLUMN {column}"),
-                    "1. Add the column as nullable without a default\n\
-                     2. Set the default for new rows\n\
-                     3. Backfill existing rows in batches",
+                    if checked_type {
+                        "Use the type that the domain is made of, and add its check to the table \
+                         with NOT VALID."
+                    } else {
+                        "1. Add the column as nullable without a default\n\
+                         2. Set the default for new rows\n\
+                         3. Backfill existing rows in batches"
+                    },
                 ));
             }
             // Numbers never repeat, and MySQL builds the key during the rewrite.
@@ -496,7 +532,55 @@ impl Alter<'_> {
         if traits.required && !filled {
             findings.push(self.required_column(column));
         }
+        if scope.postgres() && matches!(definition.data_type, DataType::JSON) {
+            findings.push(self.json_column(column));
+        }
         findings
+    }
+
+    fn json_column(&self, column: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        scope
+            .finding(
+                "json-column",
+                Severity::Low,
+                RiskCategory::Compatibility,
+                "datatype-json.html",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("ADD COLUMN {table}.{column} as json"))
+            .description(format!(
+                "Queries such as `SELECT DISTINCT` over all columns of `{table}` fail."
+            ))
+            .technical_explanation(
+                "json has no equality operator, so DISTINCT, GROUP BY and UNION cannot compare the \
+                 rows. jsonb has one, and it can be indexed.",
+            )
+            .operational_impact("None")
+            .production_impact("Queries that worked before end with an error.")
+            .estimated_lock(scope.brief_lock())
+            .estimated_runtime("Milliseconds")
+            .rollback_difficulty(RollbackDifficulty::Automatic)
+            .safer_alternative(format!("ALTER TABLE {table} ADD COLUMN {column} jsonb"))
+            .recommendation("Use jsonb, unless the exact text of the document matters.")
+            .confidence(0.9)
+            .probability(0.2)
+            .build()
+    }
+
+    /// Whether the type is a domain with a constraint, which PostgreSQL checks by
+    /// writing the table again.
+    fn has_checked_domain(&self, data_type: &DataType) -> bool {
+        let DataType::Custom(name, _) = data_type else {
+            return false;
+        };
+        let name = name.0.last().map_or("", |part| part.value.as_str());
+        let domain = self.scope.known.domains.get(&name.to_lowercase());
+        domain.is_some_and(|sql| {
+            let words = upper_words(sql, Literals::Skip);
+            words.iter().any(|w| w == "CHECK" || w == "NOT")
+        })
     }
 
     fn required_column(&self, column: &str) -> Finding {
@@ -628,8 +712,38 @@ impl Alter<'_> {
             .build()
     }
 
-    fn alter_column(&self, column: &str, operation: &AlterColumnOperation) -> Vec<Finding> {
+    /// What a constraint of the table does, if an earlier statement adds it.
+    fn constraint_kind(&self, name: &Ident) -> Option<ConstraintKind> {
+        let (table, name) = (self.known?, column_key(name));
+        let constraint = table
+            .constraints
+            .iter()
+            .find(|c| c.effective_name(&self.table) == name)?;
+        Some(constraint.kind)
+    }
+
+    /// Whether earlier statements leave no NULL in the column.
+    fn has_no_null(&self, column: &Ident) -> bool {
+        let Some(table) = self.known else {
+            return false;
+        };
+        let column = column_key(column);
+        let required = table.columns.get(&column).is_some_and(|c| !c.nullable);
+        required
+            || table.constraints.iter().any(|constraint| {
+                let words = scan_words(&constraint.details, Literals::Skip);
+                constraint.valid
+                    && constraint.kind == ConstraintKind::Check
+                    && matches!(words.as_slice(), [name, is, not, null]
+                        if name.text.eq_ignore_ascii_case(&column)
+                            && is.text == "IS" && not.text == "NOT" && null.text == "NULL")
+            })
+    }
+
+    fn alter_column(&self, name: &Ident, operation: &AlterColumnOperation) -> Vec<Finding> {
         use AlterColumnOperation as Op;
+
+        let column = name.value.as_str();
 
         let scope = self.scope;
         let sets_default = matches!(operation, Op::SetDefault { .. } | Op::DropDefault);
@@ -639,14 +753,39 @@ impl Alter<'_> {
         match operation {
             Op::SetNotNull => {
                 let key = (self.table.clone(), column.to_string());
-                if scope.file.proven.contains(&key) {
+                if scope.file.proven.contains(&key) || self.has_no_null(name) {
                     Vec::new()
                 } else {
                     vec![scope.set_not_null(&self.table, column)]
                 }
             }
-            Op::SetDataType { data_type, .. } => {
-                self.redefine_column("ALTER COLUMN TYPE", column, data_type)
+            Op::SetDataType { data_type, using } => {
+                let new = canonical_type(data_type);
+                let converts = using
+                    .as_ref()
+                    .is_some_and(|using| !is_cast(using, name, &new));
+                let change = self.known.map_or(TypeChange::Unclear, |table| {
+                    types::postgres(table, &column_key(name), &new, converts)
+                });
+                // Text is not converted without USING, so this is a time.
+                let from_time = change == TypeChange::Unclear
+                    && using.is_none()
+                    && new.starts_with("timestamp");
+                match change {
+                    TypeChange::Same | TypeChange::Cheap => Vec::new(),
+                    TypeChange::TimeZone if scope.file.utc.is_some() => Vec::new(),
+                    TypeChange::TimeZone => vec![self.change_time_zone(name, &new)],
+                    _ if from_time => vec![self.change_time_zone(name, &new)],
+                    _ if using.as_ref().is_some_and(shifts_time)
+                        && new.starts_with("timestamp") =>
+                    {
+                        let mut finding =
+                            self.change_type("ALTER COLUMN TYPE", name, data_type, change);
+                        finding.safer_alternative = IN_UTC.into();
+                        vec![finding]
+                    }
+                    _ => vec![self.change_type("ALTER COLUMN TYPE", name, data_type, change)],
+                }
             }
             Op::DropDefault => {
                 let key = (self.table.clone(), column.to_string());
@@ -658,6 +797,43 @@ impl Alter<'_> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Between `timestamp` and `timestamptz`.
+    fn change_time_zone(&self, name: &Ident, new: &str) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        let column = name.value.as_str();
+        scope
+            .finding(
+                "alter-column-type",
+                Severity::Medium,
+                RiskCategory::Downtime,
+                "sql-altertable.html#SQL-ALTERTABLE-NOTES",
+            )
+            .affected_objects(self.column_objects(column))
+            .title(format!("ALTER COLUMN TYPE {table}.{column} to {new}"))
+            .description(format!(
+                "`{table}` is rewritten while it is locked, unless the session uses UTC."
+            ))
+            .technical_explanation(
+                "The values are converted with the time zone of the session. If that is UTC, they \
+                 stay the same and PostgreSQL 12 and newer only change the catalogue.",
+            )
+            .operational_impact("Heavy I/O and disk space for a second copy of the table.")
+            .production_impact(
+                "Queries wait for the rewrite, and with a wrong time zone every value is shifted.",
+            )
+            .estimated_lock(scope.long_lock())
+            .estimated_runtime("Milliseconds in UTC, otherwise proportional to table size")
+            .rollback_difficulty(RollbackDifficulty::Manual)
+            .safer_alternative(IN_UTC)
+            .recommendation(
+                "Set the time zone in the file, so that it does not depend on the server.",
+            )
+            .confidence(0.8)
+            .probability(0.4)
+            .build()
     }
 
     fn drop_default(&self, column: &str) -> Finding {
@@ -697,17 +873,68 @@ impl Alter<'_> {
             .build()
     }
 
-    fn redefine_column(&self, action: &str, column: &str, data_type: &DataType) -> Vec<Finding> {
+    /// MySQL's `MODIFY` and `CHANGE`.
+    fn redefine_column(
+        &self,
+        action: &str,
+        name: &Ident,
+        data_type: &DataType,
+        options: &[ColumnOption],
+        position: &Option<MySQLColumnPosition>,
+    ) -> Vec<Finding> {
         let scope = self.scope;
-        let table = &self.table;
-        if scope.sqlite() || (scope.postgres() && action != "ALTER COLUMN TYPE") {
+        if !scope.mysql() {
             return vec![self.unsupported(action)];
         }
-        let key = (table.clone(), column.to_string());
-        if scope.mysql() && scope.file.added.get(&key) == Some(&type_name(data_type)) {
-            return vec![self.change_attributes(action, column)];
+        let new = Column {
+            data_type: canonical_type(data_type),
+            nullable: !options.iter().any(|o| matches!(o, ColumnOption::NotNull)),
+            default: None,
+        };
+        // The character set and values that are computed also decide.
+        let others = options.iter().any(|option| {
+            matches!(
+                option,
+                ColumnOption::Generated { .. }
+                    | ColumnOption::DialectSpecific(_)
+                    | ColumnOption::CharacterSet(_)
+                    | ColumnOption::Unique { .. }
+            )
+        }) || ["CHARACTER", "CHARSET", "COLLATE", "BINARY"]
+            .iter()
+            .any(|word| fallback::has_word(self.sql, word));
+        let old = self.known.and_then(|t| t.columns.get(&column_key(name)));
+        let change = match old {
+            Some(old) if !others => types::mysql(old, &new),
+            _ => TypeChange::Unclear,
+        };
+        let key = (self.table.clone(), name.value.clone());
+        let same = scope.file.added.get(&key) == Some(&type_name(data_type));
+        match (change, old) {
+            (TypeChange::Same | TypeChange::Cheap, Some(old))
+                if old.nullable == new.nullable && position.is_none() =>
+            {
+                Vec::new()
+            }
+            (TypeChange::Same, _) => vec![self.change_attributes(action, &name.value)],
+            _ if same => vec![self.change_attributes(action, &name.value)],
+            _ => vec![self.change_type(action, name, data_type, change)],
         }
-        vec![scope
+    }
+
+    fn change_type(
+        &self,
+        action: &str,
+        name: &Ident,
+        data_type: &DataType,
+        change: TypeChange,
+    ) -> Finding {
+        let scope = self.scope;
+        let table = &self.table;
+        let column = name.value.as_str();
+        let old = self.known.and_then(|t| t.columns.get(&column_key(name)));
+        let certain = change == TypeChange::Rewrite;
+        scope
             .finding(
                 "alter-column-type",
                 Severity::High,
@@ -716,9 +943,14 @@ impl Alter<'_> {
             )
             .affected_objects(self.column_objects(column))
             .title(format!("{action} {table}.{column} to {data_type}"))
-            .description(format!(
-                "Changing the column can rewrite `{table}` while it is locked."
-            ))
+            .description(match old {
+                Some(old) if certain => format!(
+                    "Changing `{}` to `{}` rewrites `{table}` while it is locked.",
+                    old.data_type,
+                    canonical_type(data_type)
+                ),
+                _ => format!("Changing the column can rewrite `{table}` while it is locked."),
+            })
             .technical_explanation(if scope.postgres() {
                 "Most type changes rewrite the table and its indexes. Exceptions are widening a \
                  VARCHAR and changing VARCHAR to TEXT."
@@ -738,10 +970,14 @@ impl Alter<'_> {
                  2. Write to both and backfill in batches\n\
                  3. Switch reads and drop the old column later",
             )
-            .recommendation("Compare the current type first; avoid rewrites on large tables.")
-            .confidence(0.8)
-            .probability(0.8)
-            .build()]
+            .recommendation(if certain {
+                "Avoid the rewrite on a large table."
+            } else {
+                "Compare the current type first; avoid rewrites on large tables."
+            })
+            .confidence(if certain { 0.95 } else { 0.8 })
+            .probability(if certain { 0.95 } else { 0.8 })
+            .build()
     }
 
     /// MySQL has to repeat the type to change NOT NULL or the default.
@@ -986,21 +1222,27 @@ impl<'a> ColumnTraits<'a> {
     }
 }
 
-fn is_volatile(expr: &Expr) -> bool {
-    let text = expr.to_string();
-    // MySQL's function. UUID alone is a type, as in PostgreSQL's '...'::uuid.
-    if text.to_uppercase().contains("UUID()") {
-        return true;
+/// Whether `USING` only repeats the column, as in `x::text`.
+fn is_cast(using: &Expr, column: &Ident, new: &str) -> bool {
+    match using {
+        Expr::Identifier(name) => column_key(name) == column_key(column),
+        Expr::Nested(inner) => is_cast(inner, column, new),
+        Expr::Cast {
+            expr, data_type, ..
+        } => canonical_type(data_type) == new && is_cast(expr, column, new),
+        _ => false,
     }
-    altermath_parser::words::upper_words(&text, altermath_parser::words::Literals::Skip)
-        .iter()
-        .any(|word| {
-            let name = word.rsplit('.').next().unwrap_or(word);
-            VOLATILE_FUNCTIONS
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(name))
-        })
 }
+
+/// `x AT TIME ZONE 'UTC'`
+fn shifts_time(using: &Expr) -> bool {
+    matches!(using, Expr::AtTimeZone { .. })
+}
+
+/// How to change between `timestamp` and `timestamptz` at once.
+const IN_UTC: &str = "If the values are in UTC, leave out USING and run in the same session:\n\
+                      1. SET timezone = 'UTC'\n\
+                      2. ALTER TABLE ... ALTER COLUMN ... TYPE ...";
 
 /// Whether SQLite accepts the expression as the default of an added column.
 fn is_constant(expr: &Expr) -> bool {

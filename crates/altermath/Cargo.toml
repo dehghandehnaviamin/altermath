@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 altermath-core = { workspace = true }
 altermath-parser = { workspace = true }
+altermath-schema = { workspace = true }
 altermath-engine = { workspace = true }
 altermath-report = { workspace = true }
 altermath-html = { workspace = true }

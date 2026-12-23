@@ -8,6 +8,9 @@ use altermath_core::{
     DatabaseKind, Finding, RiskCategory, RollbackDifficulty, RulesConfig, Severity,
 };
 
+use altermath_schema::model::ConstraintKind;
+use altermath_schema::Schema;
+
 use crate::outline::Outline;
 
 /// Facts gathered while walking through one migration file.
@@ -18,6 +21,10 @@ pub(crate) struct FileState {
     /// Names are compared exactly: in PostgreSQL `"Users"` and `users` are two
     /// tables, and mixing them up could hide the loss of one.
     pub created: HashSet<String>,
+    /// Tables created with `IF NOT EXISTS`, or under a condition, that no
+    /// earlier file creates. They are new unless the file runs for the second
+    /// time, so nobody waits for their locks.
+    pub probably_created: HashSet<String>,
     /// Tables dropped or renamed earlier in the file.
     pub gone: HashSet<String>,
     /// Data types of columns added earlier in the file, by table and column.
@@ -37,18 +44,34 @@ pub(crate) struct FileState {
     pub dropped_indexes: HashSet<String>,
     /// MySQL does not check foreign keys at the moment.
     pub foreign_keys_off: bool,
+    /// PostgreSQL works in UTC, as the file asks for.
+    pub utc: Option<Setting>,
     /// Required columns added with a default earlier in the file, as table and
     /// column.
     pub filled: HashSet<(String, String)>,
     pub in_transaction: bool,
+    /// The migration tool runs the file in a transaction.
+    pub tool_transaction: bool,
     /// Position of the current statement in the file.
     pub position: usize,
     pub outline: Outline,
 }
 
+/// How long a setting lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setting {
+    Session,
+    Transaction,
+}
+
 impl FileState {
     pub fn is_new(&self, table: &str) -> bool {
-        self.created.contains(table)
+        self.created.contains(without_public(table))
+    }
+
+    /// Like [`Self::is_new`], but not certain enough to accept a loss of data.
+    pub fn is_probably_new(&self, table: &str) -> bool {
+        self.is_new(table) || self.probably_created.contains(without_public(table))
     }
 
     /// The table that is rebuilt by dropping `table` now.
@@ -57,10 +80,17 @@ impl FileState {
     }
 }
 
+/// Tables are in the schema `public` by default.
+pub(crate) fn without_public(name: &str) -> &str {
+    name.strip_prefix("public.").unwrap_or(name)
+}
+
 pub(crate) struct Scope<'a> {
     pub database: DatabaseKind,
     pub config: &'a RulesConfig,
     pub file: &'a FileState,
+    /// What earlier statements and files say about the tables.
+    pub known: &'a Schema,
 }
 
 impl Scope<'_> {
@@ -303,14 +333,18 @@ impl Scope<'_> {
     pub fn is_replaced(&self, kind: &str, name: &str, table: Option<&str>) -> bool {
         let (outline, now) = (&self.file.outline, self.file.position);
         match kind {
+            "TRIGGER" | "POLICY" if table.is_some_and(|t| outline.is_dropped(t, &[], now)) => true,
             "TRIGGER" => outline.trigger_returns(name, table, now),
             // Other databases let queries run between the two statements, and
             // PostgreSQL has functions that share a name.
             "INDEX" if !self.sqlite() => false,
             "FUNCTION" | "PROCEDURE" => {
-                self.mysql()
-                    && (outline.returns(kind, name, now) || outline.exists(kind, name, now))
+                outline.exists(kind, name, now)
+                    || (self.mysql() && outline.returns(kind, name, now))
             }
+            "POLICY" => outline.policy_returns(name, table, now),
+            // What is left of a type that another one replaced
+            "TYPE" => outline.type_returns(name, now) || outline.was_replaced(name, now),
             _ => outline.returns(kind, name, now),
         }
     }
@@ -323,7 +357,18 @@ impl Scope<'_> {
                 .file
                 .outline
                 .returns("INDEX CONCURRENTLY", index, self.file.position);
-        if self.is_replaced("INDEX", index, None) || (retry && !self.file.in_transaction) {
+        let useless = self
+            .known
+            .indexes
+            .get(without_public(index))
+            .is_some_and(|known| {
+                let outline = &self.file.outline;
+                outline.is_dropped(&known.table, &known.columns, self.file.position)
+            });
+        if self.is_replaced("INDEX", index, None)
+            || (retry && !self.file.in_transaction)
+            || (useless && !concurrent)
+        {
             return Vec::new();
         }
         let blocking = self.postgres() && !concurrent;
@@ -692,6 +737,97 @@ impl Scope<'_> {
         .build()
     }
 
+    /// A timeout that also ends the build of an index.
+    pub fn timeout_cancels_build(&self, setting: &str, severity: Severity, index: &str) -> Finding {
+        let waits = setting == "lock_timeout";
+        self.finding(
+            "timeout-cancels-build",
+            severity,
+            RiskCategory::Performance,
+            "sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY",
+        )
+        .affected_objects(vec![format!("index:{index}")])
+        .title(format!("{setting} can cancel the build of {index}"))
+        .description(if waits {
+            "The build waits for older transactions. If one takes longer than the timeout, the \
+             build fails and leaves an unusable index."
+        } else {
+            "A build that takes longer than the timeout fails and leaves an unusable index."
+        })
+        .technical_explanation(
+            "A concurrent build takes longer than a plain one and waits for every transaction \
+             that could still use the table. What a cancelled build leaves is INVALID: it is \
+             updated on every write but never read.",
+        )
+        .operational_impact("The migration stops, and the index has to be dropped by hand.")
+        .production_impact("Queries stay as slow as without the index.")
+        .estimated_lock("Does not block reads or writes")
+        .estimated_runtime("Proportional to table size")
+        .rollback_difficulty(RollbackDifficulty::Manual)
+        .safer_alternative(format!("SET {setting} = 0;"))
+        .recommendation(
+            "Turn the timeout off for this statement. Other queries do not wait for the build.",
+        )
+        .confidence(0.9)
+        .probability(if waits { 0.3 } else { 0.5 })
+        .build()
+    }
+
+    pub fn row_security_off(&self, table: &str) -> Finding {
+        self.finding(
+            "row-security-off",
+            Severity::High,
+            RiskCategory::Security,
+            "ddl-rowsecurity.html",
+        )
+        .affected_objects(vec![format!("table:{table}")])
+        .title(format!("DISABLE ROW LEVEL SECURITY on {table}"))
+        .description(format!(
+            "Every role that can read `{table}` sees all of its rows, whatever the policies say."
+        ))
+        .technical_explanation(
+            "Policies stay in place but are not used. What a role may do depends on GRANT alone.",
+        )
+        .operational_impact("Short exclusive lock.")
+        .production_impact("Users can see and change the data of others.")
+        .estimated_lock(self.brief_lock())
+        .estimated_runtime("Milliseconds")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative("Change the policy that is in the way, or grant BYPASSRLS to one role.")
+        .recommendation("Check who has access to the table before turning it off.")
+        .confidence(0.95)
+        .probability(0.7)
+        .build()
+    }
+
+    pub fn row_security_without_policy(&self, table: &str) -> Finding {
+        self.finding(
+            "row-security-without-policy",
+            Severity::Medium,
+            RiskCategory::Breaking,
+            "ddl-rowsecurity.html",
+        )
+        .affected_objects(vec![format!("table:{table}")])
+        .title(format!("ROW LEVEL SECURITY on {table} without a policy"))
+        .description(format!(
+            "Roles other than the owner find no rows in `{table}` and cannot add any."
+        ))
+        .technical_explanation(
+            "Without a policy, everything is denied. Queries do not fail, they return nothing. The \
+             owner of the table, superusers and roles with BYPASSRLS are not affected.",
+        )
+        .operational_impact("Short exclusive lock.")
+        .production_impact("The table looks empty to the application if it does not own it.")
+        .estimated_lock(self.brief_lock())
+        .estimated_runtime("Milliseconds")
+        .rollback_difficulty(RollbackDifficulty::Automatic)
+        .safer_alternative("Create the policies first. They take effect once security is enabled.")
+        .recommendation("Add the policies in the same file, before ENABLE ROW LEVEL SECURITY.")
+        .confidence(0.8)
+        .probability(0.4)
+        .build()
+    }
+
     /// Foreign keys or triggers that the statement turns off.
     pub fn checks_off(&self, what: &str, all: bool, object: Option<&str>) -> Finding {
         let docs = if self.mysql() {
@@ -785,7 +921,12 @@ impl Scope<'_> {
                 "sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY",
             )
             .title(format!("{command} CONCURRENTLY inside a transaction"))
-            .description("PostgreSQL rejects this statement inside a transaction block.")
+            .description(if self.file.tool_transaction {
+                "The migration tool runs the file in a transaction, where PostgreSQL rejects this \
+                 statement."
+            } else {
+                "PostgreSQL rejects this statement inside a transaction block."
+            })
             .technical_explanation(
                 "Concurrent index operations commit several times and cannot be part of a \
                  surrounding transaction.",
@@ -795,7 +936,11 @@ impl Scope<'_> {
             .estimated_lock("None, the statement fails")
             .estimated_runtime("None, the statement fails")
             .rollback_difficulty(RollbackDifficulty::Automatic)
-            .safer_alternative("Move the statement to its own migration without BEGIN/COMMIT.")
+            .safer_alternative(if self.file.tool_transaction {
+                "Move the statement to its own migration and turn the transaction of the tool off."
+            } else {
+                "Move the statement to its own migration without BEGIN/COMMIT."
+            })
             .recommendation("Run it outside a transaction.")
             .confidence(0.99)
             .probability(1.0)
@@ -851,55 +996,84 @@ impl Scope<'_> {
         .build()
     }
 
-    pub fn drop_constraint(&self, table: &str, name: &str, primary: bool) -> Finding {
-        // PostgreSQL names primary keys `<table>_pkey` by default.
+    pub fn drop_constraint(
+        &self,
+        table: &str,
+        name: &str,
+        kind: Option<ConstraintKind>,
+    ) -> Option<Finding> {
+        let primary = kind == Some(ConstraintKind::PrimaryKey);
         let copies = primary && self.mysql();
-        let primary = primary || name.to_lowercase().ends_with("_pkey");
-        self.finding(
-            "drop-constraint",
-            if primary {
-                Severity::High
-            } else {
-                Severity::Medium
-            },
-            RiskCategory::Integrity,
-            "sql-altertable.html",
-        )
-        .affected_objects(vec![format!("table:{table}")])
-        .title(format!("DROP CONSTRAINT {name} on {table}"))
-        .description(if primary && self.postgres() {
-            "The database accepts duplicate rows, and if the table is published for logical \
+        let (outline, now) = (&self.file.outline, self.file.position);
+        let known = self.known.tables.get(without_public(table));
+        let columns = known
+            .and_then(|known| {
+                let mut constraints = known.constraints.iter();
+                constraints.find(|c| c.effective_name(table) == name)
+            })
+            .map_or(&[][..], |constraint| &constraint.columns);
+        if outline.is_dropped(table, columns, now)
+            || (!copies && outline.constraint_returns(table, name, now))
+        {
+            return None;
+        }
+        // PostgreSQL names primary keys `<table>_pkey` by default.
+        let primary = primary || (kind.is_none() && name.to_lowercase().ends_with("_pkey"));
+        let finding = self
+            .finding(
+                "drop-constraint",
+                if primary {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                },
+                RiskCategory::Integrity,
+                "sql-altertable.html",
+            )
+            .affected_objects(vec![format!("table:{table}")])
+            .title(format!("DROP CONSTRAINT {name} on {table}"))
+            .description(if primary && self.postgres() {
+                "The database accepts duplicate rows, and if the table is published for logical \
              replication, every UPDATE and DELETE on it fails."
-        } else {
-            "The database no longer rejects rows that violate the constraint."
-        })
-        .technical_explanation(if primary {
-            "Without a primary key rows can be duplicated, lookups lose their index and \
+            } else {
+                match kind {
+                    Some(ConstraintKind::ForeignKey) => {
+                        "The database accepts rows that refer to rows which do not exist."
+                    }
+                    Some(ConstraintKind::Unique) => {
+                        "The database accepts duplicate values, and queries lose the index."
+                    }
+                    _ => "The database no longer rejects rows that violate the constraint.",
+                }
+            })
+            .technical_explanation(if primary {
+                "Without a primary key rows can be duplicated, lookups lose their index and \
              replication cannot identify rows."
-        } else {
-            "Invalid rows written meanwhile prevent the constraint from being added again."
-        })
-        .operational_impact(if copies {
-            "The table is copied, since its rows are stored in primary key order."
-        } else {
-            "Short exclusive lock."
-        })
-        .production_impact("Invalid data can be stored without an error.")
-        .estimated_lock(if copies {
-            self.long_lock()
-        } else {
-            self.brief_lock()
-        })
-        .estimated_runtime(if copies {
-            "Proportional to table size"
-        } else {
-            "Milliseconds"
-        })
-        .rollback_difficulty(RollbackDifficulty::Manual)
-        .safer_alternative("Add the replacement constraint before dropping this one.")
-        .recommendation("Confirm that the application does not rely on the constraint.")
-        .probability(0.6)
-        .build()
+            } else {
+                "Invalid rows written meanwhile prevent the constraint from being added again."
+            })
+            .operational_impact(if copies {
+                "The table is copied, since its rows are stored in primary key order."
+            } else {
+                "Short exclusive lock."
+            })
+            .production_impact("Invalid data can be stored without an error.")
+            .estimated_lock(if copies {
+                self.long_lock()
+            } else {
+                self.brief_lock()
+            })
+            .estimated_runtime(if copies {
+                "Proportional to table size"
+            } else {
+                "Milliseconds"
+            })
+            .rollback_difficulty(RollbackDifficulty::Manual)
+            .safer_alternative("Add the replacement constraint before dropping this one.")
+            .recommendation("Confirm that the application does not rely on the constraint.")
+            .probability(0.6)
+            .build();
+        Some(finding)
     }
 
     pub fn set_not_null(&self, table: &str, column: &str) -> Finding {

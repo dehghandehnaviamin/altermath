@@ -4,6 +4,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The GitHub Action finds the new migrations of a pull request or push by itself. The input `files: all` checks every file, as before.
+- `--since <commit>` checks only files that are not in a commit or branch yet, and `--history <directory>` reads earlier migrations. Both tell the rules what the tables look like.
+- `altermath:ignore` and `altermath:ignore-file` comments accept a finding in the SQL file. `unused-ignore` reports those that hide nothing. The JSON output counts hidden findings in `statistics.ignored_count`.
+- `validate-under-lock`, for `VALIDATE CONSTRAINT` in the transaction that adds the constraint.
+- `timeout-cancels-build`, for a timeout that can end a concurrent index build.
+- `row-security-off` and `row-security-without-policy`.
+- `foreign-key-without-index`, for foreign keys on PostgreSQL that change or delete rows.
+- `json-column`, for a new column of the type `json`.
+- The statements in `DO` blocks, functions and procedures are analyzed one by one, and so is dynamic SQL in which only names are missing.
+- Transactions and undo parts of Flyway, golang-migrate, sqlx, goose, sql-migrate, dbmate, node-pg-migrate, Diesel, Drizzle and MyBatis are understood.
+
+### Changed
+
+- **The action checks fewer files by default**, see above.
+- Changes that PostgreSQL makes without writing the table again are no longer reported when the type of the column is known.
+- `TIMESTAMP` to `TIMESTAMPTZ` and back is Medium, and not reported when the file sets the time zone to UTC.
+- Tables created with `IF NOT EXISTS` count as new, except for lost data.
+- Dropping a constraint, index, policy, trigger or function that the same file creates again, or whose table it drops, is not reported.
+- Files are read in natural order, so `V2` comes before `V10`, and by several threads. Large projects are analyzed up to 40 percent faster.
+
+### Fixed
+
+- `DELETE` and `UPDATE` inside `WITH` are judged.
+- `EXECUTE` in a `DO` block is no longer taken for a prepared statement when its text is unknown.
+- `ADD PRIMARY KEY USING INDEX` is reported when it makes columns required.
+- `UNLOGGED` tables, `INCLUDE` columns and foreign keys without a column list no longer end up as `unparsed-statement`.
+
 ## [1.0.0-beta.6]
 
 ### Added
