@@ -10,7 +10,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "altermath"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-advisor",
  "altermath-core",
@@ -27,14 +27,14 @@ dependencies = [
 
 [[package]]
 name = "altermath-advisor"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
 ]
 
 [[package]]
 name = "altermath-analysis"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "altermath-parser",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-core"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "indexmap",
  "jiff",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-engine"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-analysis",
  "altermath-core",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-html"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "altermath-theme",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-parser"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "sqlparser",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-report"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "serde",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-risk"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "altermath-parser",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-schema"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "altermath-parser",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-terminal"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "altermath-core",
  "crossterm",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "altermath-theme"
-version = "1.0.0-beta.5"
+version = "1.0.0-beta.6"
 dependencies = [
  "serde",
 ]

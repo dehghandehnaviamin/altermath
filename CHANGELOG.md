@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0-beta.6]
+
 ### Added
 
 - `missing-lock-timeout`, once per file, when a statement can wait for a lock without a limit. `require_lock_timeout = false` turns it off.
@@ -127,7 +129,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 First version, not published.
 
-[Unreleased]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.5...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.6...HEAD
+[1.0.0-beta.6]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.5...v1.0.0-beta.6
 [1.0.0-beta.5]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.4...v1.0.0-beta.5
 [1.0.0-beta.4]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.3...v1.0.0-beta.4
 [1.0.0-beta.3]: https://github.com/dehghandehnaviamin/altermath/compare/v1.0.0-beta.2...v1.0.0-beta.3
