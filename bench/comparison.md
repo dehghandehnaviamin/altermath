@@ -31,7 +31,7 @@ The answer does not come from the documentation of any tool. Every migration was
 - Most of the other findings of pgfence and MigrationPilot are about tables that the same file creates. That can be a choice: such a warning is still useful if the file may run on a table that exists.
 - Altermath reads all files of a project in order, so it often knows the type of a column. The others were given the same files, but judge each on its own.
 
-The numbers of Altermath are those of the first run. Its mistakes were then corrected, and the version after beta.7 finds all 709, with 99.2% of its findings right (703 of 709). That is no longer a fair comparison, since the other tools had no such chance.
+The numbers of Altermath are those of the first run. Its mistakes were then corrected, and 1.0.0-beta.8 finds all 709, with 99.2% of its findings right (703 of 709). That is no longer a fair comparison, since the other tools had no such chance.
 
 ## Speed
 
